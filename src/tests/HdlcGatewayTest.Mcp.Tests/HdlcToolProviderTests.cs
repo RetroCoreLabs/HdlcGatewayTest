@@ -11,7 +11,10 @@ using NUnit.Framework;
 
 namespace HdlcGatewayTest.Mcp.Tests;
 
-/// <summary>A factory whose endpoints are fake gateways: "GOOD" speaks control frames, "OLD" text only, "DEAD" nothing.</summary>
+/// <summary>
+/// A factory whose endpoints are fake gateways: "GOOD" speaks control frames, "NEW" does too and
+/// is a firmware from 0.4.0 (answers STATE, marks every refused command), "OLD" text only, "DEAD" nothing.
+/// </summary>
 public sealed class FakeTransportFactory : IGatewayTransportFactory
 {
     public readonly Dictionary<string, FakeGateway> Gateways = new Dictionary<string, FakeGateway>();
@@ -24,11 +27,19 @@ public sealed class FakeTransportFactory : IGatewayTransportFactory
         FakeGateway.Kind kind = endpoint switch
         {
             "GOOD" => FakeGateway.Kind.ControlFrames,
+            "NEW" => FakeGateway.Kind.ControlFrames,
             "OLD" => FakeGateway.Kind.TextConsoleOnly,
             "DEAD" => FakeGateway.Kind.Dead,
             _ => throw new ArgumentException("unknown endpoint " + endpoint),
         };
-        Gateways[endpoint] = new FakeGateway(t, kind);
+        FakeGateway gw = new FakeGateway(t, kind);
+        if (endpoint == "NEW")
+        {
+            // A firmware from 0.4.0: it answers STATE and marks every refused command.
+            gw.HelloText = FakeGateway.HelloWithState;
+            gw.StateText = FakeGateway.HdlcgwState;
+        }
+        Gateways[endpoint] = gw;
         return t;
     }
 }
@@ -112,6 +123,42 @@ public sealed class HdlcToolProviderTests
         }
         CallToolResult unknown = await _tools.CallToolAsync("hdlc_nope", null, CancellationToken.None);
         Assert.That(unknown.IsError, Is.True);
+    }
+
+    [Test]
+    public async Task State_ReturnsTheFirmwaresLines()
+    {
+        await Call("hdlc_open", ("pane", "A"), ("endpoint", "NEW"));
+
+        string state = await Call("hdlc_state", ("pane", "A"));
+
+        Assert.That(state, Is.EqualTo(FakeGateway.HdlcgwState.TrimEnd()));
+        Assert.That(_factory.Gateways["NEW"].Commands, Is.Empty);
+    }
+
+    [Test]
+    public async Task State_OnAFirmwareWithoutIt_OrWithoutFrames_IsAnErrorThatSaysWhy()
+    {
+        Assert.That(await CallExpectingError("hdlc_state", ("pane", "A")), Does.Contain("not connected"));
+
+        await Call("hdlc_open", ("pane", "A"), ("endpoint", "GOOD"));
+        Assert.That(await CallExpectingError("hdlc_state", ("pane", "A")), Does.Contain("does not answer STATE"));
+
+        await Call("hdlc_open", ("pane", "B"), ("endpoint", "OLD"), ("console", true));
+        Assert.That(await CallExpectingError("hdlc_state", ("pane", "B")), Does.Contain("no control frames"));
+    }
+
+    [Test]
+    public async Task Command_TheFirmwareRefused_IsAnError_WithItsText()
+    {
+        await Call("hdlc_open", ("pane", "A"), ("endpoint", "NEW"));
+        _factory.Gateways["NEW"].RefuseBaud = true;
+
+        string refused = await CallExpectingError("hdlc_command", ("pane", "A"), ("command", "BAUD 12"));
+        Assert.That(refused, Does.Contain("Invalid baud rate").And.Contain("was not carried out"));
+
+        _factory.Gateways["NEW"].RefuseBaud = false;
+        Assert.That(await Call("hdlc_command", ("pane", "A"), ("command", "BAUD 9600")), Does.Contain("set to 9600"));
     }
 
     [Test]

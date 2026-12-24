@@ -153,6 +153,68 @@ public sealed class TrafficTestTests
     }
 
     [Test]
+    public void FirmwareThatMarksRefusals_BaudRefused_OneFailedResult()
+    {
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
+        {
+            HelloText = FakeGateway.HelloWithState,
+            RefuseBaud = true,
+            // The words a careless reader would take for success: only the ERROR flag says no.
+            RefusedBaudText = "Rate set to 9600, but could not be stored.\r\n",
+        };
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        link.Probe(50, out _);
+        Recorder rec = new Recorder();
+
+        TrafficTest test = new TrafficTest(QuickSettings(), rec);
+        bool passed = test.Run(link, null, CancellationToken.None);
+
+        Assert.That(passed, Is.False);
+        Assert.That(test.Results.Count, Is.EqualTo(1));
+        Assert.That(test.Results[0].Error, Is.EqualTo("could not set BAUD"));
+    }
+
+    [Test]
+    public void FirmwareThatMarksRefusals_BaudAcceptedInOtherWords_Passes()
+    {
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
+        {
+            HelloText = FakeGateway.HelloWithState,
+            AcceptedBaudWords = "Line clock is now ",
+        };
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        link.Probe(50, out _);
+        Recorder rec = new Recorder();
+
+        TrafficTest test = new TrafficTest(QuickSettings(), rec);
+        bool passed = test.Run(link, null, CancellationToken.None);
+
+        Assert.That(passed, Is.True, "the reply's flag decides, not its wording");
+        Assert.That(gw.Commands, Is.EqualTo(new[] { "BAUD 9600", "BAUD 38400" }));
+    }
+
+    [Test]
+    public void OlderFirmware_BaudRefusedWithoutTheFlag_StillFailsOnItsWords()
+    {
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { RefuseBaudSilently = true };   // caps without "state"
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        link.Probe(50, out _);
+        Recorder rec = new Recorder();
+
+        TrafficTest test = new TrafficTest(QuickSettings(), rec);
+        bool passed = test.Run(link, null, CancellationToken.None);
+
+        Assert.That(passed, Is.False);
+        Assert.That(test.Results[0].Error, Is.EqualTo("could not set BAUD"));
+    }
+
+    [Test]
     public void NoBaud_SkipsCommands_AndCancelEndsEarly()
     {
         FakeTransport t = new FakeTransport();

@@ -123,7 +123,7 @@ public sealed class ControlRequest
                 Finish(ControlRequestState.Failed);
                 return;
             }
-            if (header.Type == ControlFrameType.HelloReply)
+            if (header.Type == ControlFrameType.HelloReply || header.Type == ControlFrameType.StateReply)
             {
                 _payload = payload.ToArray();
                 Finish(ControlRequestState.Completed);

@@ -121,4 +121,24 @@ public sealed class ControlFrameTests
         Assert.That(h.IsError, Is.True);
         Assert.That(h.Chunk, Is.EqualTo(15));
     }
+
+    [Test]
+    public void State_TheExampleBytesOfTheFirmwareSide()
+    {
+        // The two example frames in libhdlc's control-frames.md ("State"), which the firmware's
+        // own tests build and check: the same bytes must come out of, and go into, this program.
+        byte[] request = new byte[ControlFrame.Overhead];
+        int n = ControlFrame.Encode(ControlFrameType.State, 4, 0, ReadOnlySpan<byte>.Empty, request);
+        Assert.That(n, Is.EqualTo(6));
+        Assert.That(request, Is.EqualTo(new byte[] { 0xFE, 0x06, 0x04, 0x00, 0xF1, 0x6B }));
+
+        byte[] reply = { 0xFE, 0x87, 0x04, 0x01, 0x77, 0x69, 0x66, 0x69, 0x3D, 0x6F, 0x6E, 0x0A, 0xEB, 0xDC };
+        Assert.That(ControlFrame.TryDecode(reply, out ControlFrameHeader h, out ReadOnlySpan<byte> payload), Is.True);
+        Assert.That(h.Type, Is.EqualTo(ControlFrameType.StateReply));
+        Assert.That(h.Id, Is.EqualTo(4));
+        Assert.That(h.IsLast, Is.True);
+        Assert.That(GatewayState.TryParse(payload, out GatewayState? state), Is.True);
+        Assert.That(state!.WifiOn, Is.True);
+        Assert.That(state.Text, Is.EqualTo("wifi=on\n"));
+    }
 }

@@ -54,7 +54,7 @@ public sealed class HdlcToolProvider
     public static readonly string[] ToolNames =
     {
         "hdlc_ports", "hdlc_open", "hdlc_close", "hdlc_list", "hdlc_status", "hdlc_command", "hdlc_readnew",
-        "hdlc_loglevel", "hdlc_stat", "hdlc_send_frame", "hdlc_frames", "hdlc_decode", "hdlc_role",
+        "hdlc_loglevel", "hdlc_stat", "hdlc_state", "hdlc_send_frame", "hdlc_frames", "hdlc_decode", "hdlc_role",
         "hdlc_test_start", "hdlc_test_status", "hdlc_test_stop", "hdlc_build",
     };
 
@@ -109,7 +109,9 @@ public sealed class HdlcToolProvider
             new Tool
             {
                 Name = "hdlc_command",
-                Description = "Run one firmware console command on a pane and return its reply text. Commands: HELP, "
+                Description = "Run one firmware console command on a pane and return its reply text. When the firmware "
+                              + "says the command was not carried out (HDLCGW and XMSGGW from 0.4.0 mark every refusal), or "
+                              + "nothing answers, the result is an error with the firmware's text. Commands: HELP, "
                               + "STAT, INFO, BAUD <rate>|MAX|DEFAULT (transmit clock), LOG 0..5 (firmware log level), "
                               + "F [hex] (send a frame with FCS added; F alone sends the 24-byte test frame), INSPECT (last "
                               + "frame off the line), DECODE <hex>, CLOCK ON|OFF, LOOPBACK ON|OFF, ECHO, HDLC, DUMP, "
@@ -146,6 +148,16 @@ public sealed class HdlcToolProvider
                 Name = "hdlc_stat",
                 Description = "Run STAT on a pane and return the firmware's counter table (frames sent and received, "
                               + "line receiver counters, USB drops, control-frame counters).",
+                InputSchema = Schema(("pane", "string", true, "A or B")),
+            },
+            new Tool
+            {
+                Name = "hdlc_state",
+                Description = "What the firmware on a pane is doing now, as key=value lines: wifi, ssid, wifi_state, ip, "
+                              + "rssi, hostname, baud, log, then the firmware's own keys (HDLCGW: tcp, tcp_port, tcp_host, "
+                              + "tcp_listening, tcp_connected, tcp_peer, mirror, wireless; XMSGGW: node, link, peer, users). "
+                              + "An empty value means none. Asked with its own control frame, so traffic keeps flowing; "
+                              + "needs HDLCGW or XMSGGW 0.4.0 or newer.",
                 InputSchema = Schema(("pane", "string", true, "A or B")),
             },
             new Tool
@@ -259,6 +271,7 @@ public sealed class HdlcToolProvider
                 "hdlc_readnew" => ReadNew(arguments),
                 "hdlc_loglevel" => await LogLevelAsync(arguments).ConfigureAwait(false),
                 "hdlc_stat" => await StatAsync(arguments).ConfigureAwait(false),
+                "hdlc_state" => await StateAsync(arguments).ConfigureAwait(false),
                 "hdlc_send_frame" => SendFrame(arguments),
                 "hdlc_frames" => Frames(arguments),
                 "hdlc_decode" => Decode(arguments),
@@ -403,9 +416,41 @@ public sealed class HdlcToolProvider
             return Error("Pane " + pane.Label + " is busy with the traffic test.");
         }
         int timeout = Int(args, "timeout_ms", 2000);
-        string reply = await pane.SendCommandAsync(command, FrameSource.Mcp, timeout).ConfigureAwait(false);
+        GatewayCommandResult result = await pane.RunCommandAsync(command, FrameSource.Mcp, timeout).ConfigureAwait(false);
         string path = pane.State == GatewaySessionState.ControlFrames ? "control frame" : "text console";
-        return Ok("[" + path + "] " + command + "\n" + reply.TrimEnd());
+        string text = "[" + path + "] " + command + "\n" + result.Text.TrimEnd();
+        switch (result.Outcome)
+        {
+            case GatewayCommandOutcome.Refused:
+                return Error(text + "\n(the gateway says this command was not carried out)");
+            case GatewayCommandOutcome.NoAnswer:
+            case GatewayCommandOutcome.NotSent:
+                return Error(text);
+            default:
+                return Ok(text);
+        }
+    }
+
+    private async Task<CallToolResult> StateAsync(IDictionary<string, JsonElement>? args)
+    {
+        if (!TryPane(args, out GatewaySession? pane, out CallToolResult? error))
+        {
+            return error!;
+        }
+        if (pane!.Link == null)
+        {
+            return Error("Pane " + pane.Label + " is not connected; hdlc_open first.");
+        }
+        if (pane.State != GatewaySessionState.ControlFrames)
+        {
+            return Error("Pane " + pane.Label + " has no control frames (" + pane.State + "); STATE needs them.");
+        }
+        if (!pane.Link.AnswersState)
+        {
+            return Error("The firmware on pane " + pane.Label + " does not answer STATE (HDLCGW and XMSGGW do from 0.4.0).");
+        }
+        GatewayState? state = await pane.ReadStateAsync(FrameSource.Mcp).ConfigureAwait(false);
+        return state != null ? Ok(state.Text.TrimEnd()) : Error("The firmware on pane " + pane.Label + " did not answer STATE.");
     }
 
     private CallToolResult ReadNew(IDictionary<string, JsonElement>? args)

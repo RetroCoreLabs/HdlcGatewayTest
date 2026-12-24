@@ -99,6 +99,17 @@ public sealed class GatewayConsole
     }
 
     /// <summary>
+    /// Ask what the firmware is doing now. On completion the request's
+    /// <see cref="ControlRequest.Payload"/> parses with <see cref="GatewayState.TryParse"/>.
+    /// A firmware that does not know the request answers NAK (the request fails).
+    /// </summary>
+    /// <returns>The pending request.</returns>
+    public ControlRequest State()
+    {
+        return Send(ControlFrameType.State, ReadOnlySpan<byte>.Empty);
+    }
+
+    /// <summary>
     /// Send PING.
     /// </summary>
     /// <returns>The pending request.</returns>

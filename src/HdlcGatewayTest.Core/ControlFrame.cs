@@ -25,6 +25,9 @@ public enum ControlFrameType : byte
     /// <summary>Empty; answered with an empty <see cref="Reply"/>.</summary>
     Ping = 0x05,
 
+    /// <summary>Empty; answered with one <see cref="StateReply"/>. A firmware from before 0.4.0 answers <see cref="Nak"/>.</summary>
+    State = 0x06,
+
     /// <summary>Protocol version byte, then key=value lines separated by LF.</summary>
     HelloReply = 0x81,
 
@@ -42,6 +45,9 @@ public enum ControlFrameType : byte
 
     /// <summary>The request was refused: reason byte, then optional text.</summary>
     Nak = 0x86,
+
+    /// <summary>What the firmware is doing now: key=value lines separated by LF, see <see cref="GatewayState"/>.</summary>
+    StateReply = 0x87,
 }
 
 /// <summary>Flags byte of a control frame. Bits 4..7 hold a chunk counter.</summary>

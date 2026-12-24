@@ -141,6 +141,96 @@ public sealed class GatewayLinkTests
     }
 
     [Test]
+    public void ReadState_AsksWithAStateFrame_AndReadsTheAnswer()
+    {
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
+        {
+            HelloText = FakeGateway.HelloWithState,
+            StateText = FakeGateway.HdlcgwState,
+        };
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        Assert.That(link.Probe(200, out _), Is.EqualTo(GatewayCommandPath.ControlFrames));
+        Assert.That(link.AnswersState, Is.True);
+        int framesBefore = gw.ControlFrames.Count;
+
+        Assert.That(link.ReadState(out GatewayState? state, 200), Is.True);
+
+        Assert.That(state!.Ssid, Is.EqualTo("My net=5G"));
+        Assert.That(state.TcpPort, Is.EqualTo(10362));
+        Assert.That(gw.Commands, Is.Empty, "STATE is its own frame, not a console command");
+        // One frame, type 06, no payload: the request of libhdlc's control-frames.md.
+        Assert.That(gw.ControlFrames.Count, Is.EqualTo(framesBefore + 1));
+        Assert.That(gw.ControlFrames[framesBefore].Type, Is.EqualTo(ControlFrameType.State));
+        Assert.That((byte)ControlFrameType.State, Is.EqualTo(0x06));
+        Assert.That((byte)ControlFrameType.StateReply, Is.EqualTo(0x87));
+        Assert.That(gw.ControlFrames[framesBefore].PayloadLength, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void ReadState_OnAFirmwareWithoutIt_IsFalse_AndTheLinkStillWorks()
+    {
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.ControlFrames);   // caps=cmd,log,stat and no StateText: answers NAK
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        link.Probe(200, out _);
+
+        Assert.That(link.AnswersState, Is.False);
+        Assert.That(link.ReadState(out GatewayState? state, 200), Is.False);
+        Assert.That(state, Is.Null);
+        Assert.That(link.RunCommand("BAUD 9600", out _), Is.True, "a NAK leaves the link usable");
+    }
+
+    [Test]
+    public void ReadState_OnTheTextConsole_IsFalse_AndSendsNothing()
+    {
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.TextConsoleOnly);
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        Assert.That(link.Probe(50, out _, true), Is.EqualTo(GatewayCommandPath.TextConsole));
+        int blocksBefore = t.WrittenBlocks.Count;
+
+        Assert.That(link.ReadState(out GatewayState? state, 50), Is.False);
+        Assert.That(state, Is.Null);
+        Assert.That(t.WrittenBlocks.Count, Is.EqualTo(blocksBefore), "RC422Dev locks its console on an unknown frame");
+    }
+
+    [Test]
+    public void RunCommand_TellsARefusedCommandFromALostReply()
+    {
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { RefuseBaud = true };
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        link.Probe(200, out _);
+
+        Assert.That(link.RunCommand("BAUD 9600", out string reply, out bool refused, 200), Is.False);
+        Assert.That(reply, Does.Contain("Invalid baud rate"));
+        Assert.That(refused, Is.True, "the reply came whole, with the ERROR flag");
+
+        gw.RefuseBaud = false;
+        Assert.That(link.RunCommand("BAUD 9600", out _, out refused, 200), Is.True);
+        Assert.That(refused, Is.False);
+    }
+
+    [Test]
+    public void RunCommand_NoAnswerAtAll_IsNotARefusal()
+    {
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.ControlFrames);
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        link.Probe(200, out _);
+        t.OnWrite = null;   // the gateway goes away: nothing answers from here on
+
+        Assert.That(link.RunCommand("BAUD 9600", out _, out bool refused, 30), Is.False);
+        Assert.That(refused, Is.False, "silence is not the firmware saying no");
+    }
+
+    [Test]
     public void TextConsole_IsPrompt()
     {
         Assert.That(TextConsole.IsPrompt("banner\r\n# "), Is.True);

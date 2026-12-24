@@ -114,6 +114,7 @@ press Start in the Traffic test panel, or from the command line:
 ```powershell
 hdlc-loopback --list                                   # which COM port is the gateway
 hdlc-loopback --port COM10 --command STAT --command INFO
+hdlc-loopback --port COM10 --state                     # WiFi, line rate, TCP link as key=value lines
 hdlc-loopback --port COM10 --rates 38400 --seconds 10  # a ten-second look
 hdlc-loopback --port COM10                             # six rates, two minutes each
 ```
@@ -181,10 +182,11 @@ Formats checked against each vendor's documentation on 2026-11-08.
 | `hdlc_ports` | List the serial ports |
 | `hdlc_open` / `hdlc_close` | Connect pane A or B to an endpoint (probes for control frames) / disconnect |
 | `hdlc_list` / `hdlc_status` | Both panes in one line each / everything about one pane |
-| `hdlc_command` | Run a firmware console command and get its reply |
+| `hdlc_command` | Run a firmware console command and get its reply; an error when the firmware says it was not carried out |
 | `hdlc_readnew` | Console lines since a cursor: commands, replies, firmware log lines, events |
 | `hdlc_loglevel` | Set the firmware log level 0..5 |
 | `hdlc_stat` | The firmware's `STAT` table |
+| `hdlc_state` | What the firmware is doing now as `key=value` lines: WiFi, line rate, TCP link (firmware 0.4.0 or newer) |
 | `hdlc_send_frame` | Send a raw frame given as hex, FCS added on request |
 | `hdlc_frames` | Frames seen on a pane since a cursor, decoded, with hex |
 | `hdlc_decode` | Decode a frame given as hex without sending it |

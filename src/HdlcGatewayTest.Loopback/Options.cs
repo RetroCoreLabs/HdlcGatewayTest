@@ -59,6 +59,12 @@ public sealed class Options
     public List<string> Commands = new List<string>();
 
     /// <summary>
+    /// --state: ask the gateway what it is doing now (a STATE control frame) and print the
+    /// key=value lines it answers, after any --command.
+    /// </summary>
+    public bool ShowState;
+
+    /// <summary>
     /// Host the MCP server on this localhost port and keep running until Ctrl-C, instead of a
     /// traffic test. 0 when --mcp was not given.
     /// </summary>
@@ -114,6 +120,9 @@ public sealed class Options
                     return null;
                 }
                 o.Commands.Add(command!);
+                break;
+            case "--state":
+                o.ShowState = true;
                 break;
             case "--mcp":
                 // Optional port: "--mcp" alone means the default, "--mcp 2600" sets one.
@@ -211,6 +220,9 @@ public sealed class Options
         "  hdlc-loopback --mcp [PORT]                       host the MCP server for an AI client, no window\r\n" +
         "\r\n" +
         "Options:\r\n" +
+        "  --state                  ask the gateway what it is doing now and print its key=value\r\n" +
+        "                           lines (WiFi, line rate, TCP link). HDLCGW and XMSGGW from 0.4.0;\r\n" +
+        "                           may be combined with --command, and runs after them\r\n" +
         "  --command TEXT           run this console command and print its reply (repeatable;\r\n" +
         "                           no traffic test). Over a control frame when the firmware\r\n" +
         "                           answers HELLO, else through the ESC ESC ESC text console\r\n" +

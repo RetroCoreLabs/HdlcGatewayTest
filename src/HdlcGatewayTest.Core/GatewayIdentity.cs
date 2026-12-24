@@ -22,17 +22,7 @@ public sealed class GatewayIdentity
     {
         ProtocolVersion = protocolVersion;
         Text = text;
-        string[] lines = text.Split('\n');
-        for (int i = 0; i < lines.Length; i++)
-        {
-            string line = lines[i].TrimEnd('\r');
-            int eq = line.IndexOf('=');
-            if (eq <= 0)
-            {
-                continue;
-            }
-            _values[line.Substring(0, eq)] = line.Substring(eq + 1);
-        }
+        KeyValueLines.Read(text, _values);
         _capabilities = _values.TryGetValue("caps", out string? caps) && caps.Length > 0
             ? caps.Split(',')
             : Array.Empty<string>();

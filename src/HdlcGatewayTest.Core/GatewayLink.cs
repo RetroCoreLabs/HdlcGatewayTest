@@ -26,7 +26,7 @@ public enum GatewayCommandPath
 /// One gateway as the test engine, the console tool and the GUI see it: a transport, the
 /// <see cref="GatewayChannel"/> on top of it, the framed <see cref="GatewayConsole"/>, and a
 /// <see cref="TextConsole"/> for firmware that has no control frames. <see cref="Probe"/>
-/// decides which command path to use; <see cref="RunCommand"/> then hides the difference.
+/// decides which command path to use; <see cref="RunCommand(string, out string, int)"/> then hides the difference.
 /// <see cref="Pump"/> moves received bytes into the channel and must be called regularly by
 /// one thread.
 /// </summary>
@@ -78,6 +78,13 @@ public sealed class GatewayLink : IDisposable
 
     /// <summary>What the firmware said to HELLO, or null.</summary>
     public GatewayIdentity? Identity { get; private set; }
+
+    /// <summary>
+    /// Whether the firmware said in HELLO that it answers STATE ("state" in its caps). The same
+    /// firmwares (HDLCGW and XMSGGW from 0.4.0) also set the ERROR flag on the reply of every
+    /// command that was not carried out; older ones never set it for a refused argument.
+    /// </summary>
+    public bool AnswersState => Identity != null && Identity.Has("state");
 
     /// <summary>Open the transport.</summary>
     public void Open()
@@ -200,6 +207,25 @@ public sealed class GatewayLink : IDisposable
     /// <returns>True when the reply completed (framed: LAST without ERROR; text: a prompt followed).</returns>
     public bool RunCommand(string command, out string reply, int milliseconds = 2000)
     {
+        return RunCommand(command, out reply, out _, milliseconds);
+    }
+
+    /// <summary>
+    /// <see cref="RunCommand(string, out string, int)"/>, and when it returns false also WHY:
+    /// the firmware said no, or no whole answer came.
+    /// </summary>
+    /// <param name="command">The command line without CR.</param>
+    /// <param name="reply">What the gateway answered.</param>
+    /// <param name="refused">
+    /// True when the firmware itself said the command was not carried out (the reply's ERROR
+    /// flag, or a NAK for the frame; control-frames.md). False when the command was carried out
+    /// and also when the answer was lost, cut or never came; the text console never says it.
+    /// </param>
+    /// <param name="milliseconds">How long to wait for the end of the reply.</param>
+    /// <returns>True when the reply completed (framed: LAST without ERROR; text: a prompt followed).</returns>
+    public bool RunCommand(string command, out string reply, out bool refused, int milliseconds = 2000)
+    {
+        refused = false;
         switch (CommandPath)
         {
             case GatewayCommandPath.ControlFrames:
@@ -208,6 +234,7 @@ public sealed class GatewayLink : IDisposable
                 ControlRequest request = Console.SendCommand(command);
                 PumpUntil(request, milliseconds);
                 reply = request.Text;
+                refused = request.State == ControlRequestState.Failed;
                 return request.State == ControlRequestState.Completed;
             }
 
@@ -230,6 +257,30 @@ public sealed class GatewayLink : IDisposable
                 reply = "the gateway on " + Name + " answered neither HELLO nor the text console";
                 return false;
         }
+    }
+
+    /// <summary>
+    /// Ask the gateway what it is doing now (STATE). Control frames only.
+    /// </summary>
+    /// <param name="state">The answer, or null.</param>
+    /// <param name="milliseconds">How long to wait.</param>
+    /// <returns>
+    /// True when the gateway answered. False on the text console path, on a firmware that does
+    /// not know STATE (it answers NAK; <see cref="AnswersState"/> tells beforehand), and when
+    /// no answer came in time.
+    /// </returns>
+    public bool ReadState(out GatewayState? state, int milliseconds = 2000)
+    {
+        state = null;
+        if (CommandPath != GatewayCommandPath.ControlFrames)
+        {
+            return false;
+        }
+        Channel.Reset();
+        ControlRequest request = Console.State();
+        PumpUntil(request, milliseconds);
+        return request.State == ControlRequestState.Completed && request.Payload != null
+               && GatewayState.TryParse(request.Payload, out state) && state != null;
     }
 
     /// <summary>Feed port bytes to the channel until the request ends or the time is up.</summary>

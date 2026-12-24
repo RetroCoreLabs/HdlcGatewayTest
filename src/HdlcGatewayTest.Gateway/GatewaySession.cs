@@ -260,11 +260,26 @@ public sealed class GatewaySession : IDisposable
     /// <returns>The reply text, or a notice when it failed.</returns>
     public async Task<string> SendCommandAsync(string command, FrameSource source, int timeoutMilliseconds = 2000)
     {
+        GatewayCommandResult result = await RunCommandAsync(command, source, timeoutMilliseconds).ConfigureAwait(false);
+        return result.Text;
+    }
+
+    /// <summary>
+    /// Run one console command as <see cref="SendCommandAsync"/> does, and also say what became
+    /// of it: the firmware's own word (the reply's ERROR flag), not a reading of the reply text.
+    /// </summary>
+    /// <param name="command">The command line.</param>
+    /// <param name="source">Who asked: Console or Mcp.</param>
+    /// <param name="timeoutMilliseconds">How long to wait for the end of the reply.</param>
+    /// <returns>The reply text (or a notice) and the outcome.</returns>
+    public async Task<GatewayCommandResult> RunCommandAsync(string command, FrameSource source, int timeoutMilliseconds = 2000)
+    {
         GatewayLink? link = _link;
         Console.Add(ConsoleLineKind.Command, command, source);
         if (link == null)
         {
-            return Notice("Not connected: pick the port and press Connect first.");
+            return new GatewayCommandResult(Notice("Not connected: pick the port and press Connect first."),
+                                            GatewayCommandOutcome.NotSent);
         }
         switch (State)
         {
@@ -285,23 +300,35 @@ public sealed class GatewaySession : IDisposable
                 switch (request.State)
                 {
                     case ControlRequestState.Completed:
-                        return text;
+                        // Only a firmware that marks every refusal can be taken at its word when
+                        // it marks none; an older one answers a bad argument unmarked.
+                        return new GatewayCommandResult(text, link.AnswersState ? GatewayCommandOutcome.Done
+                                                                               : GatewayCommandOutcome.Unknown);
                     case ControlRequestState.Failed:
-                        return text.Length > 0 ? text : Notice("The firmware refused the command"
-                            + (request.Nak.HasValue ? " (" + request.Nak.Value + ")" : "") + ".");
+                        return new GatewayCommandResult(
+                            text.Length > 0 ? text : Notice("The firmware refused the command"
+                                + (request.Nak.HasValue ? " (" + request.Nak.Value + ")" : "") + "."),
+                            GatewayCommandOutcome.Refused);
                     case ControlRequestState.Incomplete:
-                        return text + Notice("(a reply chunk was lost on the USB path)");
+                        return new GatewayCommandResult(text + Notice("(a reply chunk was lost on the USB path)"),
+                                                        GatewayCommandOutcome.Unknown);
                     default:
-                        return text + Notice("No reply within " + timeoutMilliseconds + " ms.");
+                        return new GatewayCommandResult(text + Notice("No reply within " + timeoutMilliseconds + " ms."),
+                                                        GatewayCommandOutcome.NoAnswer);
                 }
             }
 
             case GatewaySessionState.FramesOnly:
-                return Notice("This endpoint carries frames only; send the command on the gateway's USB pane.");
+                return new GatewayCommandResult(
+                    Notice("This endpoint carries frames only; send the command on the gateway's USB pane."),
+                    GatewayCommandOutcome.NotSent);
 
             case GatewaySessionState.TextConsole:
             case GatewaySessionState.Unknown:
             {
+                // The text console has no word for "not carried out": with a prompt after the
+                // reply the outcome is Unknown, without one nothing answered properly.
+                bool prompted = true;
                 string reply = await Task.Run(() =>
                 {
                     lock (_pumpLock)
@@ -313,16 +340,55 @@ public sealed class GatewaySession : IDisposable
                             return link.Text.ReadTextFor(500);
                         }
                         bool ok = link.RunCommand(command, out string text, timeoutMilliseconds);
+                        prompted = ok;
                         return ok ? text : text + "\r\n(no prompt followed)";
                     }
                 }).ConfigureAwait(false);
                 Console.AddLines(ConsoleLineKind.Reply, reply, FrameSource.Serial);
-                return reply;
+                return new GatewayCommandResult(reply, prompted ? GatewayCommandOutcome.Unknown
+                                                                : GatewayCommandOutcome.NoAnswer);
             }
 
             default:
-                return Notice("Not connected.");
+                return new GatewayCommandResult(Notice("Not connected."), GatewayCommandOutcome.NotSent);
         }
+    }
+
+    /// <summary>
+    /// Ask the gateway what it is doing now (a STATE control frame; HDLCGW and XMSGGW from
+    /// 0.4.0): WiFi, line rate, log level and the firmware's own keys. Traffic keeps flowing.
+    /// </summary>
+    /// <param name="source">Who asked.</param>
+    /// <param name="timeoutMilliseconds">How long to wait.</param>
+    /// <returns>The state, or null with a notice in the console that says why not.</returns>
+    public async Task<GatewayState?> ReadStateAsync(FrameSource source, int timeoutMilliseconds = 2000)
+    {
+        GatewayLink? link = _link;
+        if (link == null || State != GatewaySessionState.ControlFrames)
+        {
+            Console.Add(ConsoleLineKind.Notice, "STATE needs a connected gateway with control frames.", source);
+            return null;
+        }
+        if (!link.AnswersState)
+        {
+            // Not sent: the firmware said in HELLO what it answers, and "state" is not in it.
+            Console.Add(ConsoleLineKind.Notice,
+                        "This firmware does not answer STATE (HDLCGW and XMSGGW do from 0.4.0).", source);
+            return null;
+        }
+        ControlRequest request = link.Console.State();
+        Task finished = await Task.WhenAny(request.Completion, Task.Delay(timeoutMilliseconds)).ConfigureAwait(false);
+        if (!ReferenceEquals(finished, request.Completion))
+        {
+            request.MarkTimedOut();
+        }
+        if (request.State == ControlRequestState.Completed && request.Payload != null
+            && GatewayState.TryParse(request.Payload, out GatewayState? state) && state != null)
+        {
+            return state;
+        }
+        Console.Add(ConsoleLineKind.Notice, "The firmware did not answer STATE (" + request.State + ").", source);
+        return null;
     }
 
     /// <summary>

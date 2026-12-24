@@ -74,6 +74,115 @@ public sealed class GatewaySessionTests
     }
 
     [Test]
+    public async Task RunCommand_SaysWhatBecameOfIt_FromTheFirmwaresFlag()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { HelloText = FakeGateway.HelloWithState };
+        set.Start();
+        set.A.Connect(t);
+
+        GatewayCommandResult done = await set.A.RunCommandAsync("BAUD 9600", FrameSource.Console);
+        Assert.That(done.Outcome, Is.EqualTo(GatewayCommandOutcome.Done));
+        Assert.That(done.Text, Does.Contain("set to 9600"));
+
+        gw.RefuseBaud = true;
+        gw.RefusedBaudText = "Rate set to 9600, but could not be stored.\r\n";
+        GatewayCommandResult refused = await set.A.RunCommandAsync("BAUD 9600", FrameSource.Console);
+        Assert.That(refused.Outcome, Is.EqualTo(GatewayCommandOutcome.Refused), "the flag decides, not the words");
+        Assert.That(refused.Text, Does.Contain("could not be stored"));
+
+        GatewayCommandResult unknownCommand = await set.A.RunCommandAsync("BOGUS", FrameSource.Console);
+        Assert.That(unknownCommand.Outcome, Is.EqualTo(GatewayCommandOutcome.Refused));
+
+        t.OnWrite = null;   // the gateway goes away
+        GatewayCommandResult silent = await set.A.RunCommandAsync("BAUD 9600", FrameSource.Console, 50);
+        Assert.That(silent.Outcome, Is.EqualTo(GatewayCommandOutcome.NoAnswer));
+    }
+
+    [Test]
+    public async Task RunCommand_OlderFirmware_AnUnmarkedReplyIsUnknown_NotDone()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { RefuseBaudSilently = true };   // caps without "state"
+        set.Start();
+        set.A.Connect(t);
+
+        GatewayCommandResult r = await set.A.RunCommandAsync("BAUD 9600", FrameSource.Console);
+        Assert.That(r.Outcome, Is.EqualTo(GatewayCommandOutcome.Unknown), "this firmware does not mark a refused rate");
+        Assert.That(r.Text, Does.Contain("Invalid baud rate"));
+
+        GatewayCommandResult bogus = await set.A.RunCommandAsync("BOGUS", FrameSource.Console);
+        Assert.That(bogus.Outcome, Is.EqualTo(GatewayCommandOutcome.Refused), "an unknown command it did mark");
+        Assert.That(gw.Baud, Is.EqualTo(38400u));
+    }
+
+    [Test]
+    public async Task RunCommand_NotConnected_WasNeverSent()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        set.Start();
+
+        GatewayCommandResult r = await set.A.RunCommandAsync("STAT", FrameSource.Console);
+        Assert.That(r.Outcome, Is.EqualTo(GatewayCommandOutcome.NotSent));
+        Assert.That(await set.A.SendCommandAsync("STAT", FrameSource.Console), Is.EqualTo(r.Text), "one path, same text");
+    }
+
+    [Test]
+    public async Task ReadState_AsksTheFirmware_AndLeavesTheConsoleAlone()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
+        {
+            HelloText = FakeGateway.HelloWithState,
+            StateText = FakeGateway.HdlcgwState,
+        };
+        set.Start();
+        set.A.Connect(t);
+
+        GatewayState? state = await set.A.ReadStateAsync(FrameSource.Mcp);
+
+        Assert.That(state, Is.Not.Null);
+        Assert.That(state!.Ssid, Is.EqualTo("My net=5G"));
+        Assert.That(state.TcpMode, Is.EqualTo("client"));
+        Assert.That(gw.Commands, Is.Empty, "no console command was run for it");
+        Assert.That(gw.ControlFrames[gw.ControlFrames.Count - 1].Type, Is.EqualTo(ControlFrameType.State));
+    }
+
+    [Test]
+    public async Task ReadState_OlderFirmware_IsNotAsked_AndTheConsoleSaysWhy()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames);   // caps=cmd,log,stat
+        set.Start();
+        set.A.Connect(t);
+        int framesBefore = gw.ControlFrames.Count;
+
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp), Is.Null);
+
+        Assert.That(gw.ControlFrames.Count, Is.EqualTo(framesBefore), "nothing was sent");
+        List<ConsoleLine> lines = set.A.Console.Since(0);
+        Assert.That(lines[lines.Count - 1].Text, Does.Contain("does not answer STATE"));
+    }
+
+    [Test]
+    public async Task ReadState_NoAnswer_IsNull_AndTheConsoleSaysSo()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { HelloText = FakeGateway.HelloWithState };   // says "state", answers NAK
+        set.Start();
+        set.A.Connect(t);
+
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp, 200), Is.Null);
+        List<ConsoleLine> lines = set.A.Console.Since(0);
+        Assert.That(lines[lines.Count - 1].Text, Does.Contain("did not answer STATE (Failed)"));
+    }
+
+    [Test]
     public async Task LegacyFirmware_UsesTextConsole()
     {
         using GatewaySessionSet set = new GatewaySessionSet();
@@ -87,6 +196,11 @@ public sealed class GatewaySessionTests
         string reply = await set.A.SendCommandAsync("BAUD 19200", FrameSource.Mcp);
         Assert.That(reply, Does.Contain("set to 19200"));
         Assert.That(gw.Baud, Is.EqualTo(19200u));
+
+        // The text console has no word for "not carried out": a prompt came back, no more is known.
+        GatewayCommandResult r = await set.A.RunCommandAsync("BAUD 9600", FrameSource.Mcp);
+        Assert.That(r.Outcome, Is.EqualTo(GatewayCommandOutcome.Unknown));
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp), Is.Null);
     }
 
     [Test]

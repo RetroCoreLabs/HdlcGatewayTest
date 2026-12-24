@@ -72,7 +72,7 @@ public static class Program
                 output.WriteLine("--port is required (or --list, --mcp, --help).");
                 return 1;
             }
-            if (options.Commands.Count > 0)
+            if (options.Commands.Count > 0 || options.ShowState)
             {
                 return RunCommands(options, output) ? 0 : 1;
             }
@@ -166,7 +166,7 @@ public static class Program
         {
             string command = options.Commands[i];
             output.WriteLine("> " + command);
-            bool ok = link.RunCommand(command, out string reply);
+            bool ok = link.RunCommand(command, out string reply, out bool refused);
             output.Write(reply);
             if (!reply.EndsWith('\n'))
             {
@@ -174,7 +174,30 @@ public static class Program
             }
             if (!ok)
             {
-                output.WriteLine("(reply did not complete cleanly)");
+                output.WriteLine(refused
+                    ? "(the gateway says this command was not carried out)"
+                    : "(reply did not complete cleanly)");
+                allOk = false;
+            }
+        }
+        if (options.ShowState)
+        {
+            output.WriteLine("> STATE (control frame)");
+            if (link.ReadState(out GatewayState? state) && state != null)
+            {
+                output.Write(state.Text);
+                if (!state.Text.EndsWith('\n'))
+                {
+                    output.WriteLine();
+                }
+            }
+            else
+            {
+                output.WriteLine(link.CommandPath != GatewayCommandPath.ControlFrames
+                    ? "(STATE needs control frames; this gateway is on the text console)"
+                    : link.AnswersState
+                        ? "(no answer to STATE)"
+                        : "(this firmware does not answer STATE; HDLCGW and XMSGGW do from 0.4.0)");
                 allOk = false;
             }
         }

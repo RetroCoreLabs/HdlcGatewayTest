@@ -14,6 +14,12 @@ namespace HdlcGatewayTest.Core;
 /// Each line is a first word followed by space-separated key=value pairs; unknown keys are kept
 /// in <see cref="Values"/> so a newer firmware loses nothing. Lines that are not one of the three
 /// are ignored, so the whole INFO output can be handed in.
+/// <para>
+/// A firmware from 0.4.0 gives the same facts, and more, as fields of their own in its answer
+/// to a STATE control frame: read those with <see cref="GatewayState"/>
+/// (<see cref="GatewayLink.ReadState"/>). There a network name may hold spaces, which these
+/// space-separated lines cannot carry. This reader is for the text of an older firmware.
+/// </para>
 /// </summary>
 public sealed class WifiStatus
 {

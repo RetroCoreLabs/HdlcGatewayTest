@@ -76,6 +76,49 @@ public sealed class FakeGateway
         + "pkg=0\nblkver=0.2\nembflash=2\nembpsram=1\nuid=00112233445566778899AABBCCDDEEFF\nflashid=204016\n"
         + "usbfuse=0010\nvddspi=001\n";
 
+    /// <summary>The HELLO text of a firmware from 0.4.0: "state" is in its caps.</summary>
+    public const string HelloWithState =
+        "name=HDLCGW\nversion=0.4.0\nbuild=test\nchip=esp32s3\nboard=LOLIN S3 Mini\nmaxframe=1024\ncaps=cmd,log,stat,event,clock,wifi,state\n";
+
+    /// <summary>What HDLCGW 0.4.0 answers to STATE: the common keys, then its own.</summary>
+    public const string HdlcgwState =
+        "wifi=on\nssid=My net=5G\nwifi_state=connected\nip=192.168.1.94\nrssi=-72\nhostname=hdlcgw\nbaud=307200\nlog=2\n"
+        + "wifi_reason=0\ntcp=client\ntcp_port=10362\ntcp_host=192.168.1.180\ntcp_listening=no\ntcp_connected=yes\n"
+        + "tcp_peer=192.168.1.180\nmirror=off\nwireless=on\n";
+
+    /// <summary>
+    /// Every control frame the program sent, in order: its type and how many payload bytes it
+    /// carried. A test reads here WHICH frame was sent, without depending on its escaping.
+    /// </summary>
+    public List<(ControlFrameType Type, int PayloadLength)> ControlFrames { get; } = new List<(ControlFrameType Type, int PayloadLength)>();
+
+    /// <summary>
+    /// What STATE is answered with, key=value lines; null makes the gateway a firmware from
+    /// before STATE (it answers NAK, unknown type).
+    /// </summary>
+    public string? StateText { get; set; }
+
+    /// <summary>
+    /// True makes BAUD refuse every rate the way a firmware from 0.4.0 does: the text says why
+    /// and the reply carries the ERROR flag. <see cref="RefusedBaudText"/> is the text.
+    /// </summary>
+    public bool RefuseBaud { get; set; }
+
+    /// <summary>
+    /// What an accepted BAUD answers before the rate. The firmwares say "Baud rate set to ";
+    /// a test sets other words to show a program does not depend on them.
+    /// </summary>
+    public string AcceptedBaudWords { get; set; } = "Baud rate set to ";
+
+    /// <summary>What a refused BAUD answers.</summary>
+    public string RefusedBaudText { get; set; } = "Invalid baud rate selection!\r\n";
+
+    /// <summary>
+    /// True makes BAUD refuse every rate the way a firmware BEFORE 0.4.0 does: the text says
+    /// why, and the reply does NOT carry the ERROR flag.
+    /// </summary>
+    public bool RefuseBaudSilently { get; set; }
+
     /// <summary>Current transmit clock, set by BAUD.</summary>
     public uint Baud { get; private set; } = 38400;
 
@@ -158,6 +201,7 @@ public sealed class FakeGateway
 
     private void OnControl(in ControlFrameHeader header, ReadOnlySpan<byte> payload)
     {
+        ControlFrames.Add((header.Type, payload.Length));
         switch (header.Type)
         {
             case ControlFrameType.Hello:
@@ -178,6 +222,11 @@ public sealed class FakeGateway
                 _transport.InjectControl(ControlFrameType.Reply, header.Id, (byte)ControlFrameFlags.Last, ReadOnlySpan<byte>.Empty);
                 break;
 
+            case ControlFrameType.State when StateText != null:
+                _transport.InjectControl(ControlFrameType.StateReply, header.Id, (byte)ControlFrameFlags.Last,
+                                         Encoding.UTF8.GetBytes(StateText));
+                break;
+
             default:
                 _transport.InjectControl(ControlFrameType.Nak, header.Id, (byte)ControlFrameFlags.Last,
                                          new byte[] { (byte)NakReason.UnknownType });
@@ -190,11 +239,16 @@ public sealed class FakeGateway
         Commands.Add(line);
         string reply;
         bool error = false;
-        if (line.StartsWith("BAUD ", StringComparison.OrdinalIgnoreCase)
+        if (line.StartsWith("BAUD ", StringComparison.OrdinalIgnoreCase) && (RefuseBaud || RefuseBaudSilently))
+        {
+            reply = RefusedBaudText;
+            error = RefuseBaud;
+        }
+        else if (line.StartsWith("BAUD ", StringComparison.OrdinalIgnoreCase)
             && uint.TryParse(line.Substring(5), out uint rate))
         {
             Baud = rate;
-            reply = "Baud rate set to " + rate + "\r\n";
+            reply = AcceptedBaudWords + rate + "\r\n";
         }
         else if (string.Equals(line, "EXIT", StringComparison.OrdinalIgnoreCase))
         {

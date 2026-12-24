@@ -141,8 +141,12 @@ public sealed class TrafficTest
             _observer.Message("between rates, or run one rate at a time with --no-baud after setting BAUD by hand.");
             return false;
         }
+        // A firmware that answers STATE (HDLCGW, XMSGGW from 0.4.0) says in the reply's ERROR
+        // flag whether the rate was taken: RunCommand's answer is the whole truth. An older
+        // firmware and the text console (RC422Dev) have no such flag for a refused rate, so
+        // there the words of the reply are still the only sign.
         bool ok = link.RunCommand(cmd, out string reply)
-                  && reply.Contains("set to", StringComparison.OrdinalIgnoreCase);
+                  && (link.AnswersState || reply.Contains("set to", StringComparison.OrdinalIgnoreCase));
         if (!ok)
         {
             _observer.Message(link.Name + ": '" + cmd + "' was not accepted"
