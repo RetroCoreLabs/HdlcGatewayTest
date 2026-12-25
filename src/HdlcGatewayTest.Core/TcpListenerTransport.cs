@@ -184,18 +184,39 @@ public sealed class TcpListenerTransport : IGatewayTransport
             }
 
             int generation = Interlocked.Increment(ref _generation);
-            ClosePeer(generation - 1);
             client.NoDelay = true;
             NetworkStream stream = client.GetStream();
+            // The new peer goes in BEFORE the old one is closed, in one step under the lock.
+            // Closed first and installed after, there was a moment with no peer at all, and a
+            // write in that moment was thrown away (counted in DroppedWrites): the test
+            // Listener_NewPeerReplacesOld lost its byte in 7 runs of 40 (2026-12-25).
+            TcpClient? old;
+            string? peerName;
             lock (_lock)
             {
+                old = _client;
                 _client = client;
                 _stream = stream;
                 _queueHead = 0;
                 _queueCount = 0;
-                PeerName = client.Client.RemoteEndPoint?.ToString();
+                peerName = client.Client.RemoteEndPoint?.ToString();
+                PeerName = peerName;
             }
-            PeerChanged?.Invoke(PeerName);
+            if (old != null)
+            {
+                try
+                {
+                    old.Close();
+                }
+                catch (SocketException)
+                {
+                    // Nothing to do; it is gone.
+                }
+                // Told as before: the old peer went away, then the new one came. The old
+                // peer's reader ends by itself (its generation is no longer the current one).
+                PeerChanged?.Invoke(null);
+            }
+            PeerChanged?.Invoke(peerName);
             Thread reader = new Thread(() => ReadLoop(stream, generation))
             {
                 IsBackground = true,
