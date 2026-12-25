@@ -5,7 +5,7 @@
      __VERSION__ with the release version.
 
      CFBundleExecutable is the file in Contents/MacOS/ that macOS starts; CFBundleIconFile is the
-     .icns in Contents/Resources/, which the workflow draws from src/assets/HdlcGatewayTest.svg.
+     .icns in Contents/Resources/, which the workflow copies from src/assets/HdlcGatewayTest.icns.
      A bare macOS executable has no icon at all: Finder and the Dock only read one out of a .app.
 
      The bundle identifier is reverse-DNS on the GitHub Pages host, because there is no domain of

@@ -138,13 +138,13 @@ jobs:
 
       # Linux shows an icon through a .desktop file in the application menu, so the archive
       # carries the menu entry, the icon at the hicolor sizes and install.sh (all under ~).
+      # The pictures are ready-made files in src/assets/icons (src/assets/README.md says how
+      # they are drawn); nothing is drawn or installed here.
       - name: Linux - tar.gz
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -e
-          sudo apt-get update -q
-          sudo apt-get install -y -q librsvg2-bin
           pkg="out/pkg/$NAME"
           mkdir -p "$pkg"
           cp out/bin/hdlc-gateway-tool out/bin/hdlc-loopback "$pkg/"
@@ -153,20 +153,21 @@ jobs:
           chmod +x "$pkg/hdlc-gateway-tool" "$pkg/hdlc-loopback" "$pkg/install.sh"
           for s in 16 24 32 48 64 128 256 512; do
             mkdir -p "$pkg/icons/${s}x${s}"
-            rsvg-convert -w $s -h $s src/assets/HdlcGatewayTest.svg -o "$pkg/icons/${s}x${s}/hdlc-gateway-tool.png"
+            cp "src/assets/icons/HdlcGatewayTest-$s.png" "$pkg/icons/${s}x${s}/hdlc-gateway-tool.png"
           done
           mkdir -p "$pkg/icons/scalable"
           cp src/assets/HdlcGatewayTest.svg "$pkg/icons/scalable/hdlc-gateway-tool.svg"
           tar -C out/pkg -czf "out/$NAME.tar.gz" "$NAME"
           tar -tvzf "out/$NAME.tar.gz"
 
-      # macOS only shows an icon for a .app bundle. The .icns is drawn at every size from the SVG.
+      # macOS only shows an icon for a .app bundle. The .icns is a ready-made file
+      # (src/assets/HdlcGatewayTest.icns, see src/assets/README.md): drawing it here needed
+      # "brew install librsvg", which builds from source on the Intel machine and ran for hours.
       - name: macOS - HdlcGatewayTest.app and zip
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -e
-          brew install librsvg
           version="$VERSION"
           if [ -z "$version" ]; then
             version=$(sed -n 's:.*<VersionPrefix>\(.*\)</VersionPrefix>.*:\1:p' src/Directory.Build.props | head -1)
@@ -178,13 +179,7 @@ jobs:
           chmod +x "$app/Contents/MacOS/hdlc-gateway-tool"
           sed "s/__VERSION__/$version/g" src/packaging/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
-          iconset=out/HdlcGatewayTest.iconset
-          mkdir -p "$iconset"
-          for s in 16 32 128 256 512; do
-            rsvg-convert -w $s -h $s src/assets/HdlcGatewayTest.svg -o "$iconset/icon_${s}x${s}.png"
-            rsvg-convert -w $((s*2)) -h $((s*2)) src/assets/HdlcGatewayTest.svg -o "$iconset/icon_${s}x${s}@2x.png"
-          done
-          iconutil -c icns "$iconset" -o "$app/Contents/Resources/HdlcGatewayTest.icns"
+          cp src/assets/HdlcGatewayTest.icns "$app/Contents/Resources/HdlcGatewayTest.icns"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           cp out/bin/hdlc-loopback "$pkg/"
