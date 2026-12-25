@@ -183,6 +183,173 @@ public sealed class GatewaySessionTests
     }
 
     [Test]
+    public async Task ReadState_RaisesStateRead_WithTheStateThatWasRead()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
+        {
+            HelloText = FakeGateway.HelloWithState,
+            StateText = FakeGateway.HdlcgwState,
+        };
+        set.Start();
+        set.A.Connect(t);
+        int raised = 0;
+        GatewaySession? from = null;
+        GatewayState? heard = null;
+        set.A.StateRead += (session, state) =>
+        {
+            raised++;
+            from = session;
+            heard = state;
+        };
+
+        GatewayState? returned = await set.A.ReadStateAsync(FrameSource.Mcp);
+
+        Assert.That(returned, Is.Not.Null);
+        Assert.That(raised, Is.EqualTo(1), "once per answer");
+        Assert.That(from, Is.SameAs(set.A));
+        Assert.That(heard, Is.SameAs(returned), "listeners get the very state the caller gets");
+        Assert.That(heard!.Ip, Is.EqualTo("192.168.1.94"));
+    }
+
+    [Test]
+    public async Task ReadState_NotListed_LeavesFrameListAndConsoleAlone_AndCountsTheFrames()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
+        {
+            HelloText = FakeGateway.HelloWithState,
+            StateText = FakeGateway.HdlcgwState,
+        };
+        set.Start();
+        set.A.Connect(t);
+        int raised = 0;
+        set.A.StateRead += (_, _) => raised++;
+        int framesBefore = set.A.Frames.Since(0).Count;
+        int linesBefore = set.A.Console.Since(0).Count;
+
+        // The window's own read: answered and heard by everyone, but written nowhere.
+        GatewayState? quiet = await set.A.ReadStateAsync(FrameSource.Console, listed: false);
+
+        Assert.That(quiet, Is.Not.Null);
+        Assert.That(quiet!.Ssid, Is.EqualTo("My net=5G"));
+        Assert.That(raised, Is.EqualTo(1));
+        Assert.That(gw.StateRequests, Is.EqualTo(1), "the frame did go out");
+        Assert.That(set.A.Frames.Since(0).Count, Is.EqualTo(framesBefore), "neither STATE nor its answer is in the frame list");
+        Assert.That(set.A.Console.Since(0).Count, Is.EqualTo(linesBefore));
+        Assert.That(set.A.StateFramesNotListed, Is.EqualTo(2), "STATE and STATE_REPLY, counted");
+
+        // A read someone asked for once is listed as before, both frames.
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp), Is.Not.Null);
+        Assert.That(set.A.Frames.Since(0).Count, Is.EqualTo(framesBefore + 2));
+        Assert.That(set.A.StateFramesNotListed, Is.EqualTo(2));
+
+        // Other control frames are listed while unlisted reads go on.
+        await set.A.SendCommandAsync("STAT", FrameSource.Mcp);
+        int afterCommand = set.A.Frames.Since(0).Count;
+        Assert.That(afterCommand, Is.GreaterThan(framesBefore + 2));
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Console, listed: false), Is.Not.Null);
+        await set.A.SendCommandAsync("STAT", FrameSource.Mcp);
+        Assert.That(set.A.Frames.Since(0).Count, Is.EqualTo(afterCommand + (afterCommand - (framesBefore + 2))),
+                    "the second STAT is listed in full after an unlisted read");
+        Assert.That(set.A.StateFramesNotListed, Is.EqualTo(4));
+    }
+
+    [Test]
+    public async Task ReadState_NotListed_ThatFails_WritesNoConsoleLine_AndNoFrame()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { HelloText = FakeGateway.HelloWithState };   // says "state", answers NAK
+        set.Start();
+
+        int lines = set.A.Console.Since(0).Count;
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Console, listed: false), Is.Null, "not connected");
+        Assert.That(set.A.Console.Since(0).Count, Is.EqualTo(lines));
+
+        set.A.Connect(t);
+        lines = set.A.Console.Since(0).Count;
+        int frames = set.A.Frames.Since(0).Count;
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Console, 200, listed: false), Is.Null, "refused with NAK");
+        Assert.That(set.A.Console.Since(0).Count, Is.EqualTo(lines), "the pane says it in its State area, once");
+        Assert.That(set.A.Frames.Since(0).Count, Is.EqualTo(frames), "STATE and the NAK are not listed");
+        Assert.That(set.A.StateFramesNotListed, Is.EqualTo(2));
+
+        t.OnWrite = null;   // the gateway goes away
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Console, 50, listed: false), Is.Null, "no answer in time");
+        Assert.That(set.A.Console.Since(0).Count, Is.EqualTo(lines));
+        Assert.That(set.A.Frames.Since(0).Count, Is.EqualTo(frames));
+
+        // The same failures told when someone asked.
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp, 50), Is.Null);
+        Assert.That(set.A.Console.Since(0).Count, Is.EqualTo(lines + 1));
+        Assert.That(set.A.Frames.Since(0).Count, Is.EqualTo(frames + 1), "the STATE frame that got no answer");
+    }
+
+    [Test]
+    public async Task ReadState_ThatFails_DoesNotRaiseStateRead()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { HelloText = FakeGateway.HelloWithState };   // says "state", answers NAK
+        set.Start();
+        int raised = 0;
+        set.A.StateRead += (_, _) => raised++;
+
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp), Is.Null, "not connected");
+        set.A.Connect(t);
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp, 200), Is.Null, "refused with NAK");
+        gw.StateText = "\n\n";
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp, 200), Is.Null, "an answer without one key");
+        t.OnWrite = null;   // the gateway goes away
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp, 50), Is.Null, "no answer in time");
+
+        Assert.That(raised, Is.EqualTo(0));
+    }
+
+    [Test]
+    public async Task ReadState_DuringTheTrafficTest_SendsNothing_AndTheConsoleSaysWhy()
+    {
+        using GatewaySessionSet set = new GatewaySessionSet();
+        FakeTransport t = new FakeTransport();
+        FakeGateway gw = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
+        {
+            HelloText = FakeGateway.HelloWithState,
+            StateText = FakeGateway.HdlcgwState,
+        };
+        set.Start();
+        set.A.Connect(t);
+        int raised = 0;
+        set.A.StateRead += (_, _) => raised++;
+        TrafficTestSettings settings = new TrafficTestSettings
+        {
+            Rates = new uint[] { 38400 },
+            SecondsPerRate = 1,
+            FrameLength = 32,
+            WindowBytes = 300,
+            TimeoutSeconds = 1,
+            Path = TrafficTestPath.LoopbackA,
+        };
+
+        Task<bool> run = set.RunTrafficTestAsync(settings, new Recorder());
+        Assert.That(set.A.InTrafficTest, Is.True, "the test owns the link from the moment it is started");
+        GatewayState? during = await set.A.ReadStateAsync(FrameSource.Mcp);
+        int noticeAt = set.A.Console.Since(0).FindLastIndex(l => l.Text.Contains("not read while the traffic test runs"));
+        await run;
+
+        Assert.That(during, Is.Null);
+        Assert.That(noticeAt, Is.GreaterThanOrEqualTo(0), "the console says why nothing was read");
+        Assert.That(gw.StateRequests, Is.EqualTo(0), "no STATE frame went out in between the test's frames");
+        Assert.That(raised, Is.EqualTo(0));
+
+        // With the test over the same call is answered again.
+        Assert.That(await set.A.ReadStateAsync(FrameSource.Mcp), Is.Not.Null);
+        Assert.That(gw.StateRequests, Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task LegacyFirmware_UsesTextConsole()
     {
         using GatewaySessionSet set = new GatewaySessionSet();

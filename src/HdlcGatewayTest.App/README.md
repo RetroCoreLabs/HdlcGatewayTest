@@ -11,6 +11,18 @@ The window: two panes, one HDLC gateway each, built on the same libraries as `hd
   again, and tries HELLO once more (a board left in its text console by an earlier session
   types the first HELLO into its input line). Only when that is silent too is the firmware a
   text-console-only one (`TEXT CONSOLE (legacy)`: RC422Dev, older HDLCGW).
+- **State**: what the board says it is doing now. WiFi on or off, network name, WiFi state,
+  address, signal in dBm, host name, line rate, firmware log level and why the network was
+  last lost (the WiFi chip's reason number, with its name where known); for HDLCGW also the TCP
+  link (mode, host and port, listening, connected, peer, mirror, wireless), for XMSGGW the node
+  number, link up or down, peer node and users. A value the board has none of shows as `-`.
+  The pane asks the board when it connects, every five seconds while connected, and when you
+  press **Refresh**; the time of the last answer stands beside the heading. If the board stops
+  answering, the last values stay and the line says so. Nothing is asked while the traffic test
+  runs. The read every five seconds is not written to the frame list or the console (the list is
+  for the line's frames, and would otherwise fill with these); a read by Refresh or by MCP is. The firmware must be 0.4.0 or newer and reached with control frames; otherwise the area
+  says in one line why it is empty. The MCP tool `hdlc_state` reads the same state, and what it
+  reads shows here too.
 - **Console**: type a firmware command (`HELP`, `STAT`, `BAUD 38400`, `LOG 2`, `F`, `INSPECT`,
   ...), Enter sends, Up and Down walk the history. Replies, firmware log lines (`~`), events
   (`!`) and the tool's own notices (`*`) are colour coded. Commands an AI sent over MCP show as

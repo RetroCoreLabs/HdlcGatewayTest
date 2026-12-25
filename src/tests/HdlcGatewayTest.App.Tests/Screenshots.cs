@@ -40,10 +40,19 @@ namespace HdlcGatewayTest.App.Tests;
 public sealed class Screenshots
 {
     private const string EspHello =
-        "name=HDLCGW\nversion=0.3.5\nbuild=bench\nchip=ESP32-S2\nboard=LOLIN S2 Mini\nmaxframe=4105\ncaps=cmd,log,stat\n"
+        "name=HDLCGW\nversion=0.4.0\nbuild=bench\nchip=ESP32-S2\nboard=LOLIN S2 Mini\nmaxframe=4105\ncaps=cmd,log,stat,state\n"
         + "rev=0.0\ncores=1\nmhz=240\nflash=4194304\nflashimage=4194304\nflashmhz=80\nflashmode=dio\n"
         + "ram=154000\nramfree=12848\nramleast=11044\npsram=2097152\npsramfree=2003376\n"
         + "pkg=0\nblkver=0.2\nembflash=2\nembpsram=1\nflashid=204016\nusbfuse=0000\nvddspi=000\n";
+
+    /// <summary>
+    /// What the HDLCGW of the pictures answers to STATE, so the State area of its pane is filled
+    /// in. The Pico (RC422Dev) has no STATE: its pane shows the line that says so.
+    /// </summary>
+    private const string EspState =
+        "wifi=on\nssid=Lab\nwifi_state=connected\nip=192.168.1.94\nrssi=-61\nhostname=hdlcgw\nbaud=38400\nlog=3\n"
+        + "wifi_reason=0\ntcp=server\ntcp_port=1362\ntcp_host=\ntcp_listening=yes\ntcp_connected=no\n"
+        + "tcp_peer=\nmirror=off\nwireless=off\n";
 
     private const string PicoHello =
         "name=RC422Dev\nversion=0.2.0\nbuild=bench\nchip=RP2040\nboard=Raspberry Pi Pico\nmaxframe=4105\ncaps=cmd,stat\n"
@@ -89,6 +98,7 @@ public sealed class Screenshots
             FakeGateway g = new FakeGateway(t, FakeGateway.Kind.ControlFrames)
             {
                 HelloText = endpoint == "COM18" ? PicoHello : EspHello,
+                StateText = endpoint == "COM18" ? null : EspState,
             };
             Gateways[endpoint] = g;
             return t;
@@ -180,6 +190,9 @@ public sealed class Screenshots
         finally
         {
             window.Close();
+            // As MainViewModel.Shutdown does, without its saving of settings.
+            main.PaneA.Dispose();
+            main.PaneB.Dispose();
             main.Sessions.Dispose();
         }
     }
@@ -239,7 +252,7 @@ public sealed class Screenshots
     }
 
     /// <summary>Run the UI thread's queue until the condition holds; the fakes answer on the pump thread.</summary>
-    private static bool PumpUntil(Func<bool> condition, int milliseconds = 5000)
+    internal static bool PumpUntil(Func<bool> condition, int milliseconds = 5000)
     {
         long deadline = Environment.TickCount64 + milliseconds;
         while (Environment.TickCount64 < deadline)
@@ -256,7 +269,7 @@ public sealed class Screenshots
     }
 
     /// <summary>Let posted updates and layout settle before a picture.</summary>
-    private static void PumpFor(int milliseconds)
+    internal static void PumpFor(int milliseconds)
     {
         long end = Environment.TickCount64 + milliseconds;
         while (Environment.TickCount64 < end)

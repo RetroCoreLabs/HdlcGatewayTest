@@ -19,7 +19,39 @@
         </DockPanel>
 
         <!-- One line: how the pane is set up right now. -->
-        <TextBlock Grid.Row="1" Text="{Binding ConfigSummary}" Margin="0,4,0,0" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+        <StackPanel Grid.Row="1">
+            <TextBlock Text="{Binding ConfigSummary}" Margin="0,4,0,0" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+
+            <!-- State: what the board says it is doing now (the firmware's answer to STATE, from
+                 0.4.0). A heading line with the time of the last read, or the reason there is
+                 nothing to show, and Refresh; under it label and value pairs that wrap into as
+                 many columns as the pane is wide. No colours of its own: the theme's text colour,
+                 labels a little dimmer. -->
+            <DockPanel LastChildFill="True" Margin="0,6,0,0">
+                <Button DockPanel.Dock="Right" Content="Refresh" Command="{Binding RefreshBoardStateCommand}" Margin="8,0,0,0"
+                        ToolTip.Tip="Ask the board for its state now. While connected it is also read every few seconds." />
+                <TextBlock DockPanel.Dock="Left" Text="State" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <TextBlock x:Name="BoardStateNoteText" Text="{Binding BoardStateNote}" FontSize="12" Opacity="0.85" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding BoardStateNote}" />
+            </DockPanel>
+            <ItemsControl x:Name="BoardStateList" ItemsSource="{Binding BoardStateRows}" IsVisible="{Binding HasBoardState}" Margin="0,2,0,0">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:StateRowViewModel">
+                        <!-- 206 wide plus 10 between: two columns fit in a pane of the smallest window. -->
+                        <Grid ColumnDefinitions="84,*" Width="206" Margin="0,1,10,1">
+                            <TextBlock Grid.Column="0" Text="{Binding Label}" FontSize="12" Opacity="0.75" />
+                            <TextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12"
+                                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Value}" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
 
         <!-- Console. -->
         <ListBox Grid.Row="2" x:Name="ConsoleList" Classes="mono" FontSize="12" Margin="0,6,0,0"

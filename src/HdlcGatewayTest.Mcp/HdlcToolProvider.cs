@@ -449,6 +449,10 @@ public sealed class HdlcToolProvider
         {
             return Error("The firmware on pane " + pane.Label + " does not answer STATE (HDLCGW and XMSGGW do from 0.4.0).");
         }
+        if (pane.InTrafficTest)
+        {
+            return Error("Pane " + pane.Label + " is busy with the traffic test.");
+        }
         GatewayState? state = await pane.ReadStateAsync(FrameSource.Mcp).ConfigureAwait(false);
         return state != null ? Ok(state.Text.TrimEnd()) : Error("The firmware on pane " + pane.Label + " did not answer STATE.");
     }

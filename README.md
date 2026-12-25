@@ -37,7 +37,7 @@ frames, talk to the firmware while they flow, and let the nd100x emulator use a 
 
 | Application | What it is | README |
 |---|---|---|
-| `hdlc-gateway-tool` | The window: two panes (one gateway each) with a console, a frame list with decode, roles (echo, bridge, TCP listen), the traffic test and an MCP server | [src/HdlcGatewayTest.App/README.md](https://github.com/RetroCoreLabs/HdlcGatewayTest/blob/main/src/HdlcGatewayTest.App/README.md) |
+| `hdlc-gateway-tool` | The window: two panes (one gateway each) with the board's state, a console, a frame list with decode, roles (echo, bridge, TCP listen), the traffic test and an MCP server | [src/HdlcGatewayTest.App/README.md](https://github.com/RetroCoreLabs/HdlcGatewayTest/blob/main/src/HdlcGatewayTest.App/README.md) |
 | `hdlc-loopback` | The command-line tool: the traffic test for scripts and CI logs, single console commands, and the same MCP server without a window | [src/HdlcGatewayTest.Loopback/README.md](https://github.com/RetroCoreLabs/HdlcGatewayTest/blob/main/src/HdlcGatewayTest.Loopback/README.md) |
 
 Both are built on the same libraries, so they behave alike: `HdlcGatewayTest.Core` (framing, the
@@ -50,6 +50,11 @@ its frame and console logs), `HdlcGatewayTest.Serial` (the COM port) and `HdlcGa
 - **Talk to the firmware while frames flow.** Commands such as `STAT`, `BAUD 38400` or `LOG 2`
   travel inside control frames on the same port, so forwarding never stops. Firmware log lines
   (a bad FCS on the line, an abort) come back the same way and show in the console.
+- **See what the board is doing.** Each pane has a State area: WiFi on or off, the network, the
+  board's address, signal strength, host name, line rate and log level, and the TCP link when
+  the firmware has one. It is read from the board when the pane connects, every five seconds
+  after that, and when you press Refresh. Needs firmware 0.4.0 or newer; with an older
+  firmware the area says so.
 - **See every frame.** Each pane lists what went out and what came in, with the HDLC address,
   the control field decoded (I, RR, SABM, UA, ...), and the FCS verdict. Click a frame for the
   hex dump and the full decode.

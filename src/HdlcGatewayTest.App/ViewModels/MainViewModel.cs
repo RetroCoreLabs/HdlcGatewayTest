@@ -199,6 +199,9 @@ public sealed class MainViewModel : ObservableObject
         {
             // Closing anyway.
         }
+        // The panes first: each stops reading its board's state before the ports close.
+        PaneA.Dispose();
+        PaneB.Dispose();
         Sessions.Dispose();
     }
 

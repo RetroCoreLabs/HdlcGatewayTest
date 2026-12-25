@@ -61,6 +61,13 @@ public sealed class GatewaySession : IDisposable
     /// <summary>Raised when <see cref="State"/>, <see cref="Role"/> or the TCP peer changes.</summary>
     public event Action<GatewaySession>? StateChanged;
 
+    /// <summary>
+    /// Raised each time the firmware answered STATE: whoever asked (the window's own timer, its
+    /// Refresh button, MCP), everyone who shows the state hears the same answer. Not raised when
+    /// a read gave nothing. Comes on the thread that finished the read, never the UI thread.
+    /// </summary>
+    public event Action<GatewaySession, GatewayState>? StateRead;
+
     /// <summary>The pane's job.</summary>
     public GatewayRole Role
     {
@@ -114,6 +121,13 @@ public sealed class GatewaySession : IDisposable
     }
 
     private long _framesNotListedDuringTest;
+
+    // STATE reads that are not listed (the window's own read every few seconds). _stateSendLock
+    // is held while a STATE frame is sent, so the two fields below belong to one read at a time.
+    private readonly object _stateSendLock = new object();
+    private volatile bool _unlistedStateSend;                       // an unlisted STATE frame is being sent now
+    private readonly bool[] _unlistedStateIds = new bool[256];      // request ids whose answer is not listed
+    private long _stateFramesNotListed;
 
     /// <summary>
     /// Open a transport, probe the firmware and start listening. Blocks for the probe (up to
@@ -357,38 +371,120 @@ public sealed class GatewaySession : IDisposable
     /// <summary>
     /// Ask the gateway what it is doing now (a STATE control frame; HDLCGW and XMSGGW from
     /// 0.4.0): WiFi, line rate, log level and the firmware's own keys. Traffic keeps flowing.
+    /// Nothing is sent while the traffic test owns the link. A state that was read is also
+    /// handed to <see cref="StateRead"/>.
     /// </summary>
     /// <param name="source">Who asked.</param>
     /// <param name="timeoutMilliseconds">How long to wait.</param>
-    /// <returns>The state, or null with a notice in the console that says why not.</returns>
-    public async Task<GatewayState?> ReadStateAsync(FrameSource source, int timeoutMilliseconds = 2000)
+    /// <param name="listed">
+    /// True (a person or a program asked once): the STATE frame and its answer are in the frame
+    /// list, and a read that gives nothing is told in the console. False (the window's own read
+    /// every few seconds): neither is written. At one read every 5 seconds the frame list (2000
+    /// rows) would otherwise hold nothing but these after 83 minutes, and a board that went quiet
+    /// would fill the console with the same line. The frames are counted in
+    /// <see cref="StateFramesNotListed"/>; the caller shows the outcome itself.
+    /// </param>
+    /// <returns>The state, or null (with a notice in the console that says why, when listed).</returns>
+    public async Task<GatewayState?> ReadStateAsync(FrameSource source, int timeoutMilliseconds = 2000, bool listed = true)
     {
         GatewayLink? link = _link;
         if (link == null || State != GatewaySessionState.ControlFrames)
         {
-            Console.Add(ConsoleLineKind.Notice, "STATE needs a connected gateway with control frames.", source);
+            StateNotice(listed, "STATE needs a connected gateway with control frames.", source);
             return null;
         }
         if (!link.AnswersState)
         {
             // Not sent: the firmware said in HELLO what it answers, and "state" is not in it.
-            Console.Add(ConsoleLineKind.Notice,
-                        "This firmware does not answer STATE (HDLCGW and XMSGGW do from 0.4.0).", source);
+            StateNotice(listed, "This firmware does not answer STATE (HDLCGW and XMSGGW do from 0.4.0).", source);
             return null;
         }
-        ControlRequest request = link.Console.State();
+        if (_inTrafficTest)
+        {
+            // Not sent: the test engine owns the link now, and a frame of ours in between its
+            // frames would be counted against the gateway under test.
+            StateNotice(listed, "STATE is not read while the traffic test runs.", source);
+            return null;
+        }
+        ControlRequest request;
+        lock (_stateSendLock)
+        {
+            // The frame is seen by OnSerialFrameObserved inside this call, before its id is
+            // known here: so a mark for the time of the send. The answer is known by its id,
+            // which is written down before this lock is let go; the receiving side takes the
+            // same lock before it looks, so an answer can never be looked up too early.
+            _unlistedStateSend = !listed;
+            try
+            {
+                request = link.Console.State();
+                if (!listed)
+                {
+                    _unlistedStateIds[request.Id] = true;
+                }
+            }
+            finally
+            {
+                _unlistedStateSend = false;
+            }
+        }
         Task finished = await Task.WhenAny(request.Completion, Task.Delay(timeoutMilliseconds)).ConfigureAwait(false);
         if (!ReferenceEquals(finished, request.Completion))
         {
             request.MarkTimedOut();
         }
+        if (!listed)
+        {
+            // An answer that comes after this (the wait ran out) is listed: it is rare and worth seeing.
+            lock (_stateSendLock)
+            {
+                _unlistedStateIds[request.Id] = false;
+            }
+        }
         if (request.State == ControlRequestState.Completed && request.Payload != null
             && GatewayState.TryParse(request.Payload, out GatewayState? state) && state != null)
         {
+            StateRead?.Invoke(this, state);
             return state;
         }
-        Console.Add(ConsoleLineKind.Notice, "The firmware did not answer STATE (" + request.State + ").", source);
+        StateNotice(listed, "The firmware did not answer STATE (" + request.State + ").", source);
         return null;
+    }
+
+    /// <summary>STATE frames and their answers that were counted instead of listed (see <see cref="ReadStateAsync"/>).</summary>
+    public long StateFramesNotListed => Interlocked.Read(ref _stateFramesNotListed);
+
+    private void StateNotice(bool listed, string text, FrameSource source)
+    {
+        if (listed)
+        {
+            Console.Add(ConsoleLineKind.Notice, text, source);
+        }
+    }
+
+    /// <summary>
+    /// True for a control frame of a STATE read that is not listed: the STATE frame itself while
+    /// such a read is being sent, and the answer to it (STATE_REPLY, or NAK from a firmware that
+    /// does not know STATE) by its request id.
+    /// </summary>
+    private bool IsUnlistedStateFrame(bool sent, ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length < 3 || frame[0] != ControlFrame.Address)
+        {
+            return false;
+        }
+        ControlFrameType type = (ControlFrameType)frame[1];
+        if (sent)
+        {
+            return type == ControlFrameType.State && _unlistedStateSend;
+        }
+        if (type != ControlFrameType.StateReply && type != ControlFrameType.Nak)
+        {
+            return false;
+        }
+        lock (_stateSendLock)
+        {
+            return _unlistedStateIds[frame[2]];
+        }
     }
 
     /// <summary>
@@ -630,6 +726,11 @@ public sealed class GatewaySession : IDisposable
         if (_inTrafficTest && frame.Length > 0 && frame[0] != ControlFrame.Address)
         {
             Interlocked.Increment(ref _framesNotListedDuringTest);
+            return;
+        }
+        if (IsUnlistedStateFrame(sent, frame))
+        {
+            Interlocked.Increment(ref _stateFramesNotListed);
             return;
         }
         Frames.Add(sent, source, frame);

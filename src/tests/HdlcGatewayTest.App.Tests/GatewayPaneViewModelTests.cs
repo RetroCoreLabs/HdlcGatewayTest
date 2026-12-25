@@ -11,7 +11,10 @@ using NUnit.Framework;
 
 namespace HdlcGatewayTest.App.Tests;
 
-/// <summary>Endpoints GOOD, OLD and DEAD, like the MCP tests.</summary>
+/// <summary>
+/// Endpoints GOOD, OLD and DEAD, like the MCP tests. Not in the list but also opened by name:
+/// NEW, a firmware from 0.4.0 that answers STATE, and TCP, a connection that carries frames only.
+/// </summary>
 public sealed class FakeFactory : IGatewayTransportFactory
 {
     public readonly Dictionary<string, FakeGateway> Gateways = new Dictionary<string, FakeGateway>();
@@ -20,14 +23,23 @@ public sealed class FakeFactory : IGatewayTransportFactory
 
     public IGatewayTransport Create(string endpoint)
     {
-        FakeTransport t = new FakeTransport { Name = endpoint };
+        FakeTransport t = new FakeTransport { Name = endpoint, FramesOnly = endpoint == "TCP" };
         FakeGateway.Kind kind = endpoint switch
         {
             "GOOD" => FakeGateway.Kind.ControlFrames,
+            "NEW" => FakeGateway.Kind.ControlFrames,
+            "TCP" => FakeGateway.Kind.ControlFrames,
             "OLD" => FakeGateway.Kind.TextConsoleOnly,
             _ => FakeGateway.Kind.Dead,
         };
-        Gateways[endpoint] = new FakeGateway(t, kind);
+        FakeGateway gw = new FakeGateway(t, kind);
+        if (endpoint == "NEW")
+        {
+            // A firmware from 0.4.0: "state" is in its caps and it answers STATE.
+            gw.HelloText = FakeGateway.HelloWithState;
+            gw.StateText = FakeGateway.HdlcgwState;
+        }
+        Gateways[endpoint] = gw;
         return t;
     }
 }
@@ -89,7 +101,10 @@ public sealed class GatewayPaneViewModelTests
 
         vm.DisconnectCommand.Execute(null);
         Assert.That(WaitUntil(() => !vm.IsConnected), Is.True);
-        Assert.That(vm.StateText, Is.EqualTo("Disconnected"));
+        // The session lets go of the connection first and says "Disconnected" a moment later
+        // (after the port is closed): wait for the text, do not read it at once. Read at once it
+        // was still "CONTROL FRAMES" in 1 run of 20 (2026-12-25).
+        Assert.That(WaitUntil(() => vm.StateText == "Disconnected"), Is.True);
     }
 
     [Test]

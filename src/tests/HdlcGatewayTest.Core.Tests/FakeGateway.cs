@@ -36,6 +36,7 @@ public sealed class FakeGateway
     private bool _inConsole;
     private int _escapes;
     private long _dataFrames;
+    private int _stateRequests;
 
     /// <summary>
     /// Attach to a transport.
@@ -91,6 +92,12 @@ public sealed class FakeGateway
     /// carried. A test reads here WHICH frame was sent, without depending on its escaping.
     /// </summary>
     public List<(ControlFrameType Type, int PayloadLength)> ControlFrames { get; } = new List<(ControlFrameType Type, int PayloadLength)>();
+
+    /// <summary>
+    /// How many STATE frames arrived so far. Safe to read from a test thread while another
+    /// thread still sends, which reading <see cref="ControlFrames"/> is not.
+    /// </summary>
+    public int StateRequests => Volatile.Read(ref _stateRequests);
 
     /// <summary>
     /// What STATE is answered with, key=value lines; null makes the gateway a firmware from
@@ -202,6 +209,10 @@ public sealed class FakeGateway
     private void OnControl(in ControlFrameHeader header, ReadOnlySpan<byte> payload)
     {
         ControlFrames.Add((header.Type, payload.Length));
+        if (header.Type == ControlFrameType.State)
+        {
+            Interlocked.Increment(ref _stateRequests);
+        }
         switch (header.Type)
         {
             case ControlFrameType.Hello:

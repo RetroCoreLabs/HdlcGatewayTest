@@ -303,6 +303,27 @@ public sealed class HdlcToolProviderTests
     }
 
     [Test]
+    public async Task State_DuringTheTrafficTest_IsRefusedAsBusy_AndNothingIsSent()
+    {
+        await Call("hdlc_open", ("pane", "A"), ("endpoint", "NEW"));
+        await Call("hdlc_test_start", ("rates", "38400"), ("seconds", 1), ("size", 32), ("window", 300), ("timeout", 1));
+
+        Assert.That(await CallExpectingError("hdlc_state", ("pane", "A")), Does.Contain("busy with the traffic test"));
+
+        string status = string.Empty;
+        for (int i = 0; i < 100 && !status.Contains("FINISHED"); i++)
+        {
+            await Task.Delay(100);
+            status = await Call("hdlc_test_status");
+        }
+        Assert.That(status, Does.Contain("FINISHED"));
+        Assert.That(_factory.Gateways["NEW"].StateRequests, Is.EqualTo(0), "no STATE frame during the test");
+
+        // The pane answers again afterwards.
+        Assert.That(await Call("hdlc_state", ("pane", "A")), Does.Contain("wifi=on"));
+    }
+
+    [Test]
     public async Task TrafficLog_RecordsCallsAndResults()
     {
         McpTrafficLog log = _tools.Log;

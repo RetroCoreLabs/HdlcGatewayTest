@@ -12,13 +12,29 @@ namespace HdlcGatewayTest.App.ViewModels;
 /// <summary>
 /// One pane: endpoint picker and connect, state badge, role, line rate, firmware log level, the
 /// console (lines, command box with history), the hex box of the Free role, the frame list with
-/// a detail panel, and the TCP listen port. Everything comes from a <see cref="GatewaySession"/>;
+/// a detail panel, the TCP listen port, and the State area (what the board says it is doing now,
+/// read again every few seconds). Everything comes from a <see cref="GatewaySession"/>;
 /// the session's events are marshalled to the UI thread through <see cref="IUiDispatcher"/>.
 /// </summary>
-public sealed class GatewayPaneViewModel : ObservableObject
+public sealed class GatewayPaneViewModel : ObservableObject, IDisposable
 {
     private const int MaxConsoleLines = 5000;
     private const int MaxFrameRows = 2000;
+
+    /// <summary>What the State area says while the pane has no connection.</summary>
+    public const string StateNoteNotConnected = "Not connected.";
+
+    /// <summary>What the State area says for a firmware that does not answer STATE.</summary>
+    public const string StateNoteOldFirmware = "This firmware does not report its state (needs 0.4.0 or newer).";
+
+    /// <summary>What the State area says on the legacy text console.</summary>
+    public const string StateNoteTextConsole = "The state cannot be read on the text console; it needs control frames.";
+
+    /// <summary>What the State area says on a connection that carries frames only.</summary>
+    public const string StateNoteFramesOnly = "This connection carries frames only; the state is read on the board's USB port.";
+
+    /// <summary>What the State area says when nothing answered on the port.</summary>
+    public const string StateNoteNoGateway = "No gateway answered on this port.";
 
     private readonly GatewaySessionSet _set;
     private readonly IGatewayTransportFactory _transports;
@@ -44,6 +60,18 @@ public sealed class GatewayPaneViewModel : ObservableObject
     private bool _busy;
     private bool _autoScroll = true;
     private bool _useTextConsole;
+
+    // The State area. All of these are touched on the UI thread only (through _ui.Post); the
+    // loop that asks the board runs on the thread pool and only reads _boardStatePeriodTicks.
+    private CancellationTokenSource? _boardStateCancel;     // cancels the loop of the current connection
+    private GatewayLink? _boardStateLink;                   // the connection that loop belongs to
+    private Task _boardStateLoop = Task.CompletedTask;      // the loop itself, to tell when it has ended
+    private DateTime? _boardStateReadAt;                    // clock time of the answer now shown
+    private bool _boardStateReadFailed;                     // the latest read got no answer
+    private bool _boardStatePaused;                         // the latest read was skipped: traffic test
+    private string _boardStateNote = StateNoteNotConnected;
+    private long _boardStatePeriodTicks = TimeSpan.FromSeconds(5).Ticks;
+    private bool _disposed;
 
     /// <summary>
     /// Create a pane view model.
@@ -76,10 +104,14 @@ public sealed class GatewayPaneViewModel : ObservableObject
         StopTcpCommand = new RelayCommand(() => Session.StopTcpListen(), () => Session.TcpPort != 0);
         StartTcpCommand = new RelayCommand(() => ApplyRole(GatewayRole.TcpListen), () => IsConnected);
         SetupCommand = new RelayCommand(() => SetupRequested?.Invoke(this), () => !_busy);
+        RefreshBoardStateCommand = new RelayCommand(() => _ = ReadBoardStateNowAsync(), () => _boardStateCancel != null);
 
         session.Console.Added += line => _ui.Post(() => AddConsoleLine(line));
         session.Frames.Added += record => _ui.Post(() => AddFrame(record));
         session.StateChanged += _ => _ui.Post(RefreshState);
+        // Every answer to STATE comes here, whoever asked: this pane's own timer, its Refresh
+        // button, or an MCP client calling hdlc_state. One path into the State area.
+        session.StateRead += OnSessionStateRead;
         RefreshEndpoints();
     }
 
@@ -412,6 +444,53 @@ public sealed class GatewayPaneViewModel : ObservableObject
         return value.Length > 0 ? value : "-";
     }
 
+    /// <summary>
+    /// The State area's rows, label and value: WiFi, network, address, signal, host name, line
+    /// rate and log level; then the TCP link when the firmware reports one, and the node rows
+    /// when it reports those. Empty while there is nothing to show; <see cref="BoardStateNote"/>
+    /// then says why.
+    /// </summary>
+    public ObservableCollection<StateRowViewModel> BoardStateRows { get; } = new ObservableCollection<StateRowViewModel>();
+
+    /// <summary>True when <see cref="BoardStateRows"/> holds values to show.</summary>
+    public bool HasBoardState => BoardStateRows.Count > 0;
+
+    /// <summary>
+    /// One line beside the State heading: when the values were read ("Read at 14:03:07."), that
+    /// the latest read got no answer, or the plain reason why there is nothing to show.
+    /// </summary>
+    public string BoardStateNote
+    {
+        get => _boardStateNote;
+        private set => SetProperty(ref _boardStateNote, value);
+    }
+
+    /// <summary>
+    /// How long the pane waits between two reads of the state while connected; 5 seconds unless
+    /// set. The wait that is running when this changes still runs out at its old length.
+    /// </summary>
+    public TimeSpan BoardStateRefreshPeriod
+    {
+        get => new TimeSpan(Interlocked.Read(ref _boardStatePeriodTicks));
+        set
+        {
+            if (value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "The time between two reads must be more than zero.");
+            }
+            Interlocked.Exchange(ref _boardStatePeriodTicks, value.Ticks);
+        }
+    }
+
+    /// <summary>
+    /// True while the loop that reads the state every <see cref="BoardStateRefreshPeriod"/> is
+    /// alive. False before a connection, soon after a disconnect, and after <see cref="Dispose"/>.
+    /// </summary>
+    public bool IsBoardStatePolling => !_boardStateLoop.IsCompleted;
+
+    /// <summary>Read the state now (the Refresh button of the State area).</summary>
+    public RelayCommand RefreshBoardStateCommand { get; }
+
     /// <summary>"listening on 1362, peer 172.24.50.23:4711" or empty.</summary>
     public string TcpText
     {
@@ -617,6 +696,330 @@ public sealed class GatewayPaneViewModel : ObservableObject
                 Raise(nameof(ConfigSummary));
             });
         });
+    }
+
+    /// <summary>
+    /// Ask the board for its state now, outside the timer: what the Refresh button does. Does
+    /// nothing when this pane's connection cannot answer (see <see cref="BoardStateNote"/>).
+    /// The answer reaches the rows through the session's <see cref="GatewaySession.StateRead"/>.
+    /// </summary>
+    /// <returns>A task that ends when the board answered or the wait ran out.</returns>
+    public Task ReadBoardStateNowAsync()
+    {
+        CancellationTokenSource? cancel = _boardStateCancel;
+        return cancel == null ? Task.CompletedTask : ReadBoardStateOnceAsync(cancel.Token, listed: true);
+    }
+
+    /// <summary>
+    /// Stop reading the state and stop listening to the session. The session itself is not
+    /// closed here; <see cref="GatewaySessionSet"/> owns it.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        Session.StateRead -= OnSessionStateRead;
+        StopBoardStatePolling();
+        RefreshBoardStateCommand.RaiseCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// Start, keep or stop the loop that reads the state, to match the session as it is now, and
+    /// say in the note why when there is nothing to read. Called from <see cref="RefreshState"/>,
+    /// so on the UI thread, at every change of the session.
+    /// </summary>
+    private void UpdateBoardStatePolling()
+    {
+        if (_disposed)
+        {
+            return;     // the pane is closing: what it shows is left as it is
+        }
+        GatewayLink? link = Session.Link;
+        bool canRead = link != null && Session.State == GatewaySessionState.ControlFrames && link.AnswersState;
+        if (canRead && ReferenceEquals(link, _boardStateLink))
+        {
+            return;     // already reading this connection
+        }
+
+        // Another connection, or none: what is shown belonged to the old one.
+        StopBoardStatePolling();
+        BoardStateRows.Clear();
+        Raise(nameof(HasBoardState));
+        _boardStateReadAt = null;
+        _boardStateReadFailed = false;
+        _boardStatePaused = false;
+
+        if (canRead)
+        {
+            CancellationTokenSource cancel = new CancellationTokenSource();
+            _boardStateCancel = cancel;
+            _boardStateLink = link;
+            BoardStateNote = "Reading...";
+            // Off the UI thread: the first read is sent at once, and the loop waits there.
+            CancellationToken token = cancel.Token;
+            _boardStateLoop = Task.Run(() => BoardStateLoopAsync(token));
+        }
+        else
+        {
+            BoardStateNote = Session.State switch
+            {
+                GatewaySessionState.ControlFrames => StateNoteOldFirmware,
+                GatewaySessionState.TextConsole => StateNoteTextConsole,
+                GatewaySessionState.FramesOnly => StateNoteFramesOnly,
+                GatewaySessionState.Unknown => StateNoteNoGateway,
+                _ => StateNoteNotConnected,
+            };
+        }
+        RefreshBoardStateCommand.RaiseCanExecuteChanged();
+    }
+
+    /// <summary>Cancel the loop of the current connection, if one runs. UI thread.</summary>
+    private void StopBoardStatePolling()
+    {
+        CancellationTokenSource? cancel = _boardStateCancel;
+        _boardStateCancel = null;
+        _boardStateLink = null;
+        if (cancel != null)
+        {
+            // Cancel ends the loop's wait at once. A read already sent ends with the session's
+            // own time limit, or at once when the port closes (the link drops what is pending).
+            cancel.Cancel();
+            cancel.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Read the state, wait <see cref="BoardStateRefreshPeriod"/>, and again, until cancelled.
+    /// One read at a time: the next wait starts when the last read has ended.
+    /// </summary>
+    private async Task BoardStateLoopAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            // Not listed: these come every few seconds and would push the line's own frames
+            // out of the frame list (GatewaySession.ReadStateAsync says more).
+            await ReadBoardStateOnceAsync(token, listed: false).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(BoardStateRefreshPeriod, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;     // disconnected or disposed while waiting
+            }
+        }
+    }
+
+    /// <summary>
+    /// One read through <see cref="GatewaySession.ReadStateAsync"/>. Nothing is sent while the
+    /// traffic test owns this pane's link. A good answer is shown by <see cref="OnSessionStateRead"/>;
+    /// here only "no answer" and "not read" are noted.
+    /// </summary>
+    /// <param name="token">Cancelled when the connection this read is for is gone.</param>
+    /// <param name="listed">True for the Refresh button: the frames are in the frame list. False for the timer.</param>
+    private async Task ReadBoardStateOnceAsync(CancellationToken token, bool listed)
+    {
+        if (token.IsCancellationRequested)
+        {
+            return;
+        }
+        if (Session.InTrafficTest)
+        {
+            // The test engine owns the link; a STATE frame in between would disturb what it
+            // measures. The values already shown stay.
+            _ui.Post(() => NoteBoardStateRead(token, failed: false, paused: true));
+            return;
+        }
+        GatewayState? state = await Session.ReadStateAsync(FrameSource.Console, listed: listed).ConfigureAwait(false);
+        if (state == null)
+        {
+            _ui.Post(() => NoteBoardStateRead(token, failed: true, paused: false));
+        }
+    }
+
+    /// <summary>
+    /// Note that a read gave nothing new: no answer, or not sent because of the traffic test.
+    /// The rows are left as they are. Ignored when the connection it was for is gone. UI thread.
+    /// </summary>
+    private void NoteBoardStateRead(CancellationToken token, bool failed, bool paused)
+    {
+        if (token.IsCancellationRequested)
+        {
+            return;
+        }
+        // A read that was refused because the traffic test started in the same moment is a
+        // skipped read, not a board that went quiet.
+        if (failed && Session.InTrafficTest)
+        {
+            failed = false;
+            paused = true;
+        }
+        _boardStateReadFailed = failed;
+        _boardStatePaused = paused;
+        UpdateBoardStateNote();
+    }
+
+    /// <summary>The session read a state (for anyone): bring it to the UI thread and show it.</summary>
+    private void OnSessionStateRead(GatewaySession session, GatewayState state)
+    {
+        DateTime readAt = DateTime.Now;
+        _ui.Post(() => ShowBoardState(state, readAt));
+    }
+
+    /// <summary>
+    /// Put a state into the rows. The values are replaced in place when the rows are the same
+    /// ones as before, so nothing jumps on screen every few seconds. UI thread.
+    /// </summary>
+    private void ShowBoardState(GatewayState state, DateTime readAt)
+    {
+        if (_boardStateCancel == null)
+        {
+            return;     // an answer that came after the disconnect
+        }
+        List<StateRowViewModel> rows = BuildBoardStateRows(state);
+        bool sameRows = rows.Count == BoardStateRows.Count;
+        for (int i = 0; sameRows && i < rows.Count; i++)
+        {
+            sameRows = string.Equals(rows[i].Label, BoardStateRows[i].Label, StringComparison.Ordinal);
+        }
+        if (sameRows)
+        {
+            for (int i = 0; i < rows.Count; i++)
+            {
+                BoardStateRows[i].Value = rows[i].Value;
+            }
+        }
+        else
+        {
+            BoardStateRows.Clear();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                BoardStateRows.Add(rows[i]);
+            }
+            Raise(nameof(HasBoardState));
+        }
+        _boardStateReadAt = readAt;
+        _boardStateReadFailed = false;
+        _boardStatePaused = false;
+        UpdateBoardStateNote();
+    }
+
+    /// <summary>
+    /// The rows for a state, in the order shown: the eight values every firmware sends, the reason
+    /// the network was last lost when the firmware sent "wifi_reason", then the
+    /// TCP link when the firmware sent "tcp" (HDLCGW), then the node rows when it sent "node"
+    /// (XMSGGW). An empty value is shown as "-".
+    /// </summary>
+    /// <param name="state">What the board answered.</param>
+    /// <returns>Label and value, one per row.</returns>
+    public static List<StateRowViewModel> BuildBoardStateRows(GatewayState state)
+    {
+        System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+        List<StateRowViewModel> rows = new List<StateRowViewModel>(20)
+        {
+            new StateRowViewModel("WiFi", state.WifiOn ? "on" : "off"),
+            new StateRowViewModel("Network", Dash(state.Ssid)),
+            // The firmware's own word (connected, no_ssid, ...), with the underscore as a space.
+            new StateRowViewModel("WiFi state", Dash(state.WifiState.Replace('_', ' '))),
+            new StateRowViewModel("Address", Dash(state.Ip)),
+            // 0 is what the firmware sends while it is not joined: no signal to show.
+            new StateRowViewModel("Signal", state.Rssi != 0 ? state.Rssi.ToString(inv) + " dBm" : "-"),
+            new StateRowViewModel("Host name", Dash(state.Hostname)),
+            new StateRowViewModel("Line rate", state.Baud != 0 ? state.Baud.ToString(inv) + " bit/s" : "-"),
+            new StateRowViewModel("Firmware log", state.Has("log") ? LogLevelText(state.LogLevel) : "-"),
+        };
+        if (state.Has("wifi_reason"))
+        {
+            // Why the network was last lost or refused: the WiFi chip's own number, 0 for never.
+            rows.Add(new StateRowViewModel("WiFi reason", WifiReasonText(state.WifiReason)));
+        }
+        if (state.Has("tcp"))
+        {
+            rows.Add(new StateRowViewModel("TCP link", Dash(state.TcpMode)));
+            // Client: the host and port it dials. Server: the port it listens on.
+            rows.Add(new StateRowViewModel("TCP host/port", state.TcpHost.Length > 0
+                ? state.TcpHost + ":" + state.TcpPort.ToString(inv)
+                : state.TcpPort != 0 ? "port " + state.TcpPort.ToString(inv) : "-"));
+            rows.Add(new StateRowViewModel("Listening", state.TcpListening ? "yes" : "no"));
+            rows.Add(new StateRowViewModel("Connected", state.TcpConnected ? "yes" : "no"));
+            rows.Add(new StateRowViewModel("TCP peer", Dash(state.TcpPeer)));
+            rows.Add(new StateRowViewModel("Mirror", state.Mirror ? "on" : "off"));
+            rows.Add(new StateRowViewModel("Wireless", state.Wireless ? "on" : "off"));
+        }
+        if (state.Has("node"))
+        {
+            rows.Add(new StateRowViewModel("Node", state.Node != 0 ? state.Node.ToString(inv) : "-"));
+            rows.Add(new StateRowViewModel("Link", state.LinkUp ? "up" : "down"));
+            rows.Add(new StateRowViewModel("Peer node", state.PeerNode.HasValue ? state.PeerNode.Value.ToString(inv) : "-"));
+            rows.Add(new StateRowViewModel("Users", state.Users.ToString(inv)));
+        }
+        return rows;
+    }
+
+    /// <summary>A log level as the firmware counts it, with its name when it has one: "2 (warn)".</summary>
+    private static string LogLevelText(int level)
+    {
+        string number = level.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return level >= 0 && level <= byte.MaxValue && Enum.IsDefined((LogLevel)level)
+            ? number + " (" + ((LogLevel)level).ToString().ToLowerInvariant() + ")"
+            : number;
+    }
+
+    /// <summary>
+    /// The WiFi chip's reason number with its name where this program knows it: "201 (network
+    /// not found)". 0 (never lost) is "-". The names are those of the ESP-IDF header
+    /// esp_wifi_types_generic.h; a number not listed here is shown alone.
+    /// </summary>
+    private static string WifiReasonText(int reason)
+    {
+        if (reason == 0)
+        {
+            return "-";
+        }
+        string number = reason.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string? name = reason switch
+        {
+            8 => "the board left the network",          // WIFI_REASON_ASSOC_LEAVE
+            15 => "4-way handshake timeout",             // WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
+            201 => "network not found",                  // WIFI_REASON_NO_AP_FOUND
+            202 => "authentication failed",              // WIFI_REASON_AUTH_FAIL
+            204 => "handshake timeout",                  // WIFI_REASON_HANDSHAKE_TIMEOUT
+            _ => null,
+        };
+        return name != null ? number + " (" + name + ")" : number;
+    }
+
+    /// <summary>An empty value as "-", anything else as it is.</summary>
+    private static string Dash(string value)
+    {
+        return value.Length > 0 ? value : "-";
+    }
+
+    /// <summary>Write the note for a connection that is being read: when, and what went wrong last. UI thread.</summary>
+    private void UpdateBoardStateNote()
+    {
+        string at = _boardStateReadAt.HasValue
+            ? _boardStateReadAt.Value.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
+            : string.Empty;
+        if (_boardStatePaused)
+        {
+            BoardStateNote = at.Length > 0
+                ? "Not read while the traffic test runs. Last read at " + at + "."
+                : "Not read while the traffic test runs.";
+        }
+        else if (_boardStateReadFailed)
+        {
+            BoardStateNote = at.Length > 0
+                ? "The board did not answer the latest read. Last read at " + at + "."
+                : "The board did not answer.";
+        }
+        else
+        {
+            BoardStateNote = at.Length > 0 ? "Read at " + at + "." : "Reading...";
+        }
     }
 
     /// <summary>Previous command into the box (Up arrow).</summary>
@@ -852,6 +1255,7 @@ public sealed class GatewayPaneViewModel : ObservableObject
         Raise(nameof(FirmwarePort));
         Raise(nameof(VersionSummary));
         Raise(nameof(ConfigSummary));
+        UpdateBoardStatePolling();
         TcpText = Session.TcpPort == 0 ? "not listening"
                 : "listening on " + Session.TcpPort + (Session.TcpPeer != null ? ", peer " + Session.TcpPeer : ", no peer yet");
         ConnectCommand.RaiseCanExecuteChanged();
