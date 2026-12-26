@@ -60,6 +60,9 @@ public sealed class FakeGateway
     /// <summary>Flip a bit in every Nth data frame before looping it back; 0 = none.</summary>
     public int DamageEvery { get; set; }
 
+    /// <summary>How long WIFI SCAN takes between its first line and the list.</summary>
+    public int ScanMilliseconds { get; set; } = 400;
+
     /// <summary>Commands received through COMMAND frames or the console, in order.</summary>
     public List<string> Commands { get; } = new List<string>();
 
@@ -270,6 +273,21 @@ public sealed class FakeGateway
         else if (string.Equals(line, "LOG", StringComparison.OrdinalIgnoreCase) && Flavour != Kind.TextConsoleOnly)
         {
             reply = "Log level 0 (OFF)\r\n";   // HDLCGW has LOG; RC422Dev answers Unknown command
+        }
+        else if (framed && string.Equals(line, "WIFI SCAN", StringComparison.OrdinalIgnoreCase))
+        {
+            // As the firmware: the first line at once, the list after the radio has listened.
+            _transport.InjectControl(ControlFrameType.Reply, id, 0,
+                                     Encoding.ASCII.GetBytes("Looking for networks (a few seconds)...\r\n"));
+            int wait = ScanMilliseconds;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(wait).ConfigureAwait(false);
+                _transport.InjectControl(ControlFrameType.Reply, id,
+                                         (byte)((1 << 4) | (byte)ControlFrameFlags.Last),
+                                         Encoding.ASCII.GetBytes("  Net_A  ch  6   -60 dBm  secured\r\n"));
+            });
+            return;
         }
         else if (string.Equals(line, "STAT", StringComparison.OrdinalIgnoreCase))
         {

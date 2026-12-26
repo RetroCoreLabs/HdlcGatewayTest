@@ -304,11 +304,7 @@ public sealed class GatewaySession : IDisposable
                     _sendSource = source;
                 }
                 ControlRequest request = link.Console.SendCommand(command);
-                Task finished = await Task.WhenAny(request.Completion, Task.Delay(timeoutMilliseconds)).ConfigureAwait(false);
-                if (!ReferenceEquals(finished, request.Completion))
-                {
-                    request.MarkTimedOut();
-                }
+                await request.WaitAsync(timeoutMilliseconds).ConfigureAwait(false);   // longer once the reply has begun
                 string text = request.Text;
                 Console.AddLines(ConsoleLineKind.Reply, text, FrameSource.Serial);
                 switch (request.State)
@@ -327,8 +323,11 @@ public sealed class GatewaySession : IDisposable
                         return new GatewayCommandResult(text + Notice("(a reply chunk was lost on the USB path)"),
                                                         GatewayCommandOutcome.Unknown);
                     default:
-                        return new GatewayCommandResult(text + Notice("No reply within " + timeoutMilliseconds + " ms."),
-                                                        GatewayCommandOutcome.NoAnswer);
+                        return new GatewayCommandResult(
+                            text + Notice(request.Begun
+                                ? "The reply began but did not end within " + (Math.Max(timeoutMilliseconds, request.BegunMilliseconds) / 1000) + " s."
+                                : "No reply within " + timeoutMilliseconds + " ms."),
+                            GatewayCommandOutcome.NoAnswer);
                 }
             }
 
@@ -427,11 +426,7 @@ public sealed class GatewaySession : IDisposable
                 _unlistedStateSend = false;
             }
         }
-        Task finished = await Task.WhenAny(request.Completion, Task.Delay(timeoutMilliseconds)).ConfigureAwait(false);
-        if (!ReferenceEquals(finished, request.Completion))
-        {
-            request.MarkTimedOut();
-        }
+        await request.WaitAsync(timeoutMilliseconds).ConfigureAwait(false);
         if (!listed)
         {
             // An answer that comes after this (the wait ran out) is listed: it is rare and worth seeing.
@@ -502,7 +497,7 @@ public sealed class GatewaySession : IDisposable
             return Notice("Log frames need a connected gateway with control frames.");
         }
         ControlRequest request = link.Console.SetLogLevel(level);
-        await Task.WhenAny(request.Completion, Task.Delay(2000)).ConfigureAwait(false);
+        await request.WaitAsync(2000).ConfigureAwait(false);
         if (request.State == ControlRequestState.Completed)
         {
             LogLevel = level;

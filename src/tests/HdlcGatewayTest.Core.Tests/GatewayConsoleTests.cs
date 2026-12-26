@@ -254,6 +254,53 @@ public sealed class GatewayConsoleTests
     }
 
     [Test]
+    public void AReplyThatHasBegun_IsWaitedForLonger()
+    {
+        // WIFI SCAN: the firmware sends its first line at once and the list seconds later.
+        Harness h = new Harness();
+        h.Console.BegunMilliseconds = 5000;
+        ControlRequest req = h.Console.SendCommand("WIFI SCAN");
+        Assert.That(req.Begun, Is.False);
+        Assert.That(req.MillisecondsLeft(200), Is.InRange(1, 200), "nothing yet: the caller's time counts");
+
+        h.InjectReply(req.Id, 0, false, false, "Looking for networks (a few seconds)...\r\n");
+        Assert.That(req.Begun, Is.True);
+        Assert.That(req.MillisecondsLeft(200), Is.InRange(4000, 5000), "begun: the long wait counts");
+        Assert.That(req.MillisecondsLeft(60000), Is.InRange(55000, 60000), "a caller that allows more keeps it");
+
+        // The rest comes after the caller's 50 ms are over: still taken.
+        Task late = Task.Run(async () =>
+        {
+            await Task.Delay(300);
+            h.InjectReply(req.Id, 1, true, false, "  Net_A\r\n");
+        });
+        Assert.That(req.Wait(50), Is.EqualTo(ControlRequestState.Completed));
+        late.Wait();
+        Assert.That(req.Text, Is.EqualTo("Looking for networks (a few seconds)...\r\n  Net_A\r\n"));
+        Assert.That(req.MillisecondsLeft(200), Is.EqualTo(0), "ended: nothing left to wait for");
+    }
+
+    [Test]
+    public async Task AReplyThatBeginsAndNeverEnds_TimesOutAfterTheLongWait()
+    {
+        Harness h = new Harness();
+        h.Console.BegunMilliseconds = 300;
+        ControlRequest req = h.Console.SendCommand("WIFI SCAN");
+        h.InjectReply(req.Id, 0, false, false, "Looking ...\r\n");
+        long start = Environment.TickCount64;
+        Assert.That(await req.WaitAsync(50), Is.EqualTo(ControlRequestState.TimedOut));
+        Assert.That(Environment.TickCount64 - start, Is.GreaterThanOrEqualTo(200), "not after the caller's 50 ms");
+        Assert.That(req.Text, Is.EqualTo("Looking ...\r\n"), "what came is kept");
+
+        // And a reply that never begins ends after the caller's own time.
+        ControlRequest silent = h.Console.SendCommand("STAT");
+        start = Environment.TickCount64;
+        Assert.That(await silent.WaitAsync(50), Is.EqualTo(ControlRequestState.TimedOut));
+        Assert.That(Environment.TickCount64 - start, Is.LessThan(250));
+        Assert.That(silent.Begun, Is.False);
+    }
+
+    [Test]
     public void LateReply_AfterTimeout_IsStray()
     {
         Harness h = new Harness();

@@ -35,6 +35,12 @@ public sealed class GatewayConsole
     private int _nextId = 1;
 
     /// <summary>
+    /// How long a reply that has begun is waited for, given to every request made from here on
+    /// (<see cref="ControlRequest.BegunMilliseconds"/>). 30 s unless a test shortens it.
+    /// </summary>
+    public int BegunMilliseconds { get; set; } = ControlRequest.DefaultBegunMilliseconds;
+
+    /// <summary>
     /// Attach to a channel.
     /// </summary>
     /// <param name="channel">The channel; its control-frame handler is replaced.</param>
@@ -139,7 +145,7 @@ public sealed class GatewayConsole
         lock (_lock)
         {
             byte id = AllocateId();
-            request = new ControlRequest(id, type);
+            request = new ControlRequest(id, type, BegunMilliseconds);
             _pending[id] = request;
         }
         _channel.SendControl(type, request.Id, payload);

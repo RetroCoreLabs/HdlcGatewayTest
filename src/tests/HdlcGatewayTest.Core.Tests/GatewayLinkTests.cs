@@ -199,6 +199,35 @@ public sealed class GatewayLinkTests
     }
 
     [Test]
+    public void RunCommand_WaitsForASlowCommandThatHasBegunToAnswer()
+    {
+        // WIFI SCAN answers its first line at once and the list after seconds: longer than
+        // the wait a command gets, and still the whole answer comes back.
+        FakeTransport t = new FakeTransport();
+        _ = new FakeGateway(t, FakeGateway.Kind.ControlFrames) { ScanMilliseconds = 400 };
+        using GatewayLink link = new GatewayLink(t);
+        link.Open();
+        link.Probe(200, out _);
+
+        Assert.That(link.RunCommand("WIFI SCAN", out string reply, out bool refused, 100), Is.True);
+        Assert.That(reply, Is.EqualTo("Looking for networks (a few seconds)...\r\n  Net_A  ch  6   -60 dBm  secured\r\n"));
+        Assert.That(refused, Is.False);
+
+        // The long wait has an end too: a list that never comes is not waited for for ever.
+        FakeTransport t2 = new FakeTransport();
+        _ = new FakeGateway(t2, FakeGateway.Kind.ControlFrames) { ScanMilliseconds = 5000 };
+        using GatewayLink link2 = new GatewayLink(t2);
+        link2.Open();
+        link2.Probe(200, out _);
+        link2.Console.BegunMilliseconds = 300;
+        long start = Environment.TickCount64;
+        Assert.That(link2.RunCommand("WIFI SCAN", out reply, out refused, 100), Is.False);
+        Assert.That(Environment.TickCount64 - start, Is.InRange(250, 2000));
+        Assert.That(reply, Is.EqualTo("Looking for networks (a few seconds)...\r\n"));
+        Assert.That(refused, Is.False);
+    }
+
+    [Test]
     public void RunCommand_TellsARefusedCommandFromALostReply()
     {
         FakeTransport t = new FakeTransport();

@@ -286,8 +286,7 @@ public sealed class GatewayLink : IDisposable
     /// <summary>Feed port bytes to the channel until the request ends or the time is up.</summary>
     private void PumpUntil(ControlRequest request, int milliseconds)
     {
-        long deadline = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * milliseconds / 1000);
-        while (request.State == ControlRequestState.Pending && Stopwatch.GetTimestamp() < deadline)
+        while (request.MillisecondsLeft(milliseconds) > 0)   // longer once the reply has begun
         {
             if (Pump() == 0)
             {
